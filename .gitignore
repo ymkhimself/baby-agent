@@ -1,0 +1,36 @@
+# JetBrains IDEs
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# VS Code
+.vscode/
+
+# Go build artifacts
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# Go coverage & profiling
+*.out
+*.prof
+coverage.*
+
+# Go dependency cache (if vendoring)
+/vendor/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# OS junk files
+.DS_Store
+Thumbs.db
+desktop.ini
