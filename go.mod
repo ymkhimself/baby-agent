@@ -1,6 +1,6 @@
 module github.com/ymkhimself/baby-agent
 
-go 1.27.3
+go 1.26.1
 
 require github.com/openai/openai-go/v4 v4.7.0
 
