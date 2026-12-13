@@ -2,7 +2,10 @@ module github.com/ymkhimself/baby-agent
 
 go 1.26.1
 
-require github.com/openai/openai-go/v4 v4.7.0
+require (
+	github.com/joho/godotenv v1.5.1
+	github.com/openai/openai-go/v4 v4.7.0
+)
 
 require (
 	github.com/coder/websocket v1.8.15 // indirect

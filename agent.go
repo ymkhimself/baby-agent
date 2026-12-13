@@ -15,7 +15,7 @@ import (
  */
 type Agent struct {
 	model    string
-	client   *openai.Client
+	client   openai.Client
 	messages []openai.ChatCompletionMessageParamUnion
 	tools    map[string]tool.Tool
 }
@@ -31,7 +31,7 @@ func NewAgent(modelConfig *ModelConfig, systemPrompt string, tools []tool.Tool) 
 		model:    modelConfig.Model,
 		messages: make([]openai.ChatCompletionMessageParamUnion, 0),
 		tools:    toolMap,
-		client:   NewClient(),
+		client:   NewLLMClient(modelConfig),
 	}
 
 	agent.messages = append(agent.messages, openai.SystemMessage(systemPrompt))
