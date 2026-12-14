@@ -1,4 +1,4 @@
-# baby-agent-go
+# Baby Agent Go
 
 > 一个用 Go 从零手写的 AI Coding Agent，用于理解 Tool Calling、Agent Loop 与上下文管理的关键原理。
 
@@ -14,52 +14,88 @@
 
 ---
 
-## 快速开始
+## 📋 项目概览
+
+### 核心特性
+
+- **Tool Calling**: 内置原生工具 + MCP (Model Context Protocol) 工具支持
+- **Agent Loop**: Reason → Act → Observe 闭环，自动判断何时调用工具、何时结束
+- **流式输出**: 支持 LLM 响应的增量渲染到终端
+- **上下文管理**: 历史截断 + Token 计数，避免超出 context window
+- **MCP 集成**: 支持 Model Context Protocol，可扩展丰富的第三方工具
+- **TUI 界面**: 基于 Bubble Tea 的交互式终端用户界面
+
+### 技术栈
+
+- **语言**: Go 1.26+
+- **UI 框架**: Bubble Tea (charm.land/bubbletea)
+- **LLM SDK**: OpenAI Go SDK v4
+- **协议**: OpenAI Chat Completions API
+- **工具协议**: MCP (Model Context Protocol)
+
+---
+
+## 🚀 快速开始
 
 ### 环境要求
 
-- Go 1.21+
+- Go 1.26+
 - 一个兼容 OpenAI Chat Completions 协议的 LLM API（DeepSeek / OpenAI / 本地 vLLM 均可）
+
+### 安装依赖
+
+```bash
+go mod tidy
+```
 
 ### 配置
 
+#### 1. 环境变量配置
+
 ```bash
 cp .env.example .env
-cp config.example.json config.json
 ```
 
-编辑 `config.json`，填入你的模型信息：
+编辑 `.env` 文件：
+
+```env
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+OPENAI_API_KEY=sk-your-api-key-here
+OPENAI_MODEL=deepseek-chat
+```
+
+#### 2. MCP 服务器配置
+
+编辑 `mcp-server.json`：
 
 ```json
 {
-  "base_url": "https://api.deepseek.com/v1",
-  "api_key": "sk-xxx",
-  "model": "deepseek-chat",
-  "context_window": 64000
+    "filesystem": {
+        "command": "npx",
+        "args": [
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            "${workspaceFolder}"
+        ]
+    }
 }
-```
-
-或者直接通过环境变量：
-
-```bash
-export OPENAI_BASE_URL="https://api.deepseek.com/v1"
-export OPENAI_API_KEY="sk-xxx"
-export OPENAI_MODEL="deepseek-chat"
 ```
 
 ### 运行
 
-```bash
-go run ./cmd/agent -q "请读取 README.md 并总结项目目标"
-```
-
-不带 `-q` 参数则进入交互模式：
+#### 交互模式
 
 ```bash
-go run ./cmd/agent
+go run ./main.go
 ```
 
-### 测试
+#### 单次查询模式
+
+```bash
+go run ./main.go -q "请读取 README.md 并总结项目目标"
+```
+
+#### 测试
 
 ```bash
 go test ./...
@@ -67,82 +103,282 @@ go test ./...
 
 ---
 
-## 核心特性
+## 📁 项目结构
 
-- **Tool Calling**：内置 `bash` / `read` / `write` / `edit` 四个基础工具
-- **Agent Loop**：Reason → Act → Observe 闭环，自动判断何时调用工具、何时结束
-- **流式输出**：LLM 响应增量渲染到终端（如已实现）
-- **上下文管理**：历史截断 + Token 计数，避免超出 context window（如已实现）
-- **可扩展工具**：`tool.Tool` 接口统一抽象，新增工具只需实现接口并注册
-
----
-
-## 项目结构
-
-暂时没有项目结构，后续添加
-
----
-
-## 工具列表
-
-| 工具 | 说明 | 是否危险 |
-|---|---|---|
-| `read` | 读取文件内容（支持指定行范围） | 否 |
-| `write` | 创建 / 覆盖文件 | ⚠️ 是（会覆盖现有内容） |
-| `edit` | 精确替换文件中的片段 | ⚠️ 是（修改现有文件） |
-| `bash` | 执行 shell 命令 | ⚠️ **是（可执行任意命令）** |
-
-**安全提示**：当前 `bash` 工具**没有沙盒隔离**，会直接在宿主机上以当前用户权限执行命令。仅建议在本地开发环境使用，不要在没有人工确认或容器隔离的情况下让 Agent 自主执行 `bash`。
+```
+baby-agent/
+├── main.go              # 程序入口
+├── agent.go             # Agent 核心逻辑实现
+├── mcp.go               # MCP 客户端实现
+├── tui.go               # TUI 界面实现
+├── config.go            # 配置管理
+├── prompt.go            # 系统提示词
+├── util.go              # 工具函数
+├── vo.go                # 数据结构定义
+├── client.go            # LLM 客户端封装
+├── .env                 # 环境变量配置
+├── mcp-server.json      # MCP 服务器配置
+├── go.mod               # Go 模块定义
+├── go.sum               # Go 依赖校验
+├── README.md            # 项目文档
+└── tool/                # 工具实现目录
+    └── tool.go          # 工具接口定义
+```
 
 ---
 
-## 配置说明
+## 🛠️ 工具系统
 
-| 字段 | 说明 | 默认值 |
-|---|---|---|
-| `base_url` | LLM API 地址（OpenAI 兼容） | `https://api.openai.com/v1` |
-| `api_key` | API Key，也可通过 `OPENAI_API_KEY` 环境变量提供 | — |
-| `model` | 模型名称 | `gpt-4o-mini` |
-| `context_window` | 模型上下文窗口大小（用于触发历史截断） | `64000` |
-| `max_steps` | 单轮 Agent Loop 最大步数，防止无限循环 | `20` |
-| `temperature` | 采样温度 | `0.0` |
+### 原生工具
 
-配置优先级：命令行参数 > 环境变量 > `config.json` > 默认值。
+| 工具 | 说明 | 安全等级 |
+|------|------|----------|
+| `bash` | 执行 shell 命令 | 🔴 危险 |
+| `read` | 读取文件内容 | 🟢 安全 |
+| `write` | 创建/覆盖文件 | 🟡 谨慎 |
+| `edit` | 精确替换文件片段 | 🟡 谨慎 |
+
+### MCP 工具
+
+通过 `mcp-server.json` 配置，支持丰富的第三方工具：
+
+- **文件系统工具**: 读写文件、目录操作
+- **Git 工具**: 版本控制操作
+- **数据库工具**: SQL 查询操作
+- **网络工具**: HTTP 请求、API 调用
+- **自定义工具**: 根据需求扩展
+
+### 工具安全提示
+
+- **`bash` 工具无沙盒隔离**：直接在宿主机上以当前用户权限执行命令
+- **仅建议在本地开发环境使用**
+- **生产环境应替换为 Docker / 远程执行方案**
 
 ---
 
-## 已知限制
+## ⚙️ 配置说明
 
-- **`bash` 无沙盒隔离**：直接在宿主机执行，仅适合本地开发；生产环境应替换为 Docker / 远程执行方案
-- **无持久化记忆**：每次启动都从空历史开始，跨会话不保留上下文
-- **无 Token 用量统计**：不统计每次调用的 token 消耗和费用
-- **无重试机制**：LLM API 调用失败直接返回错误，没有指数退避重试
-- **上下文截断策略较简单**：当前采用"保留最近 N 条消息"策略，未实现摘要压缩
-- **无人工确认（Human-in-the-loop）**：危险工具调用（`write` / `edit` / `bash`）直接执行，没有交互式确认
+### 环境变量
+
+| 变量名 | 说明 | 默认值 |
+|--------|------|--------|
+| `OPENAI_BASE_URL` | LLM API 地址 | `https://api.openai.com/v1` |
+| `OPENAI_API_KEY` | API 密钥 | 必填 |
+| `OPENAI_MODEL` | 模型名称 | `gpt-4o-mini` |
+| `OPENAI_CONTEXT_WINDOW` | 上下文窗口大小 | `64000` |
+| `OPENAI_MAX_STEPS` | 单轮最大步数 | `20` |
+| `OPENAI_TEMPERATURE` | 采样温度 | `0.0` |
+
+### 配置优先级
+
+命令行参数 > 环境变量 > `config.json` > 默认值
 
 ---
 
-## 开发路线
+## 🔄 Agent 工作流程
+
+### 核心循环 (Agent Loop)
+
+```
+1. Reason (推理)
+   └─ 分析用户输入和上下文
+   └─ 决定是否需要调用工具
+
+2. Act (行动)
+   └─ 选择合适的工具
+   └─ 执行工具并获取结果
+
+3. Observe (观察)
+   └─ 分析工具执行结果
+   └─ 判断是否需要继续循环
+   └─ 返回最终结果或继续推理
+```
+
+### 流式处理流程
+
+1. **增量渲染**: 实时显示 LLM 推理过程
+2. **工具调用**: 可视化展示工具执行过程
+3. **错误处理**: 实时显示执行错误信息
+4. **会话管理**: 自动维护上下文历史
+
+---
+
+## 🎮 TUI 功能
+
+### 交互特性
+
+- **实时流式输出**: 查看 LLM 推理过程
+- **键盘快捷键**:
+  - `Enter`: 提交输入
+  - `Esc`: 取消当前流式输出
+  - `Ctrl+C`: 退出程序
+  - `↑/↓`: 上下滚动
+  - `PageUp/PageDown`: 翻页
+  - `Home/End`: 跳转到顶部/底部
+- **命令支持**:
+  - `/clear`: 清空会话历史
+
+### 界面元素
+
+- **标题栏**: 显示程序名称和当前模型
+- **内容区**: 显示对话历史和工具调用
+- **输入区**: 用户输入框
+- **状态栏**: 显示快捷键和操作提示
+- **通知区**: 显示系统消息
+
+---
+
+## 🔧 开发指南
+
+### 添加新工具
+
+1. 实现 `tool.Tool` 接口：
+
+```go
+type MyTool struct{}
+
+func (t *MyTool) ToolName() string {
+    return "my_tool"
+}
+
+func (t *MyTool) Info() openai.ChatCompletionToolUnionParam {
+    return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+        Name:        "my_tool",
+        Description: openai.String("My custom tool description"),
+        Parameters: map[string]any{
+            "type": "object",
+            "properties": map[string]any{
+                "input": map[string]any{"type": "string"},
+            },
+        },
+    })
+}
+
+func (t *MyTool) Execute(ctx context.Context, argumentsInJSON string) (string, error) {
+    // 实现工具逻辑
+    return "执行结果", nil
+}
+```
+
+2. 在 `main.go` 中注册工具：
+
+```go
+agent := NewAgent(modelConfig, CodingAgentSystemPrompt, []tool.Tool{
+    tool.NewBashTool(),
+    tool.NewReadTool(),
+    tool.NewWriteTool(),
+    tool.NewEditTool(),
+    &MyTool{}, // 添加新工具
+}, mcpClients)
+```
+
+### 添加 MCP 服务器
+
+1. 在 `mcp-server.json` 中添加配置：
+
+```json
+{
+    "my_server": {
+        "command": "npx",
+        "args": ["-y", "my-mcp-server"],
+        "env": {
+            "API_KEY": "${env:API_KEY}"
+        }
+    }
+}
+```
+
+2. 系统会自动连接并加载可用工具
+
+---
+
+## 📈 开发路线图
 
 | 阶段 | 内容 | 状态 |
-|---|---|---|
+|------|------|------|
 | 1 | LLM 基础调用（非流式） | ✅ |
 | 2 | Tool Calling + Agent Loop | ✅ |
-| 3 | 流式输出 / 终端增量渲染 | 🚧 |
-| 4 | 上下文管理（截断 + 摘要） | ⬜ |
-| 5 | 安全防护（人工确认 / Docker 隔离） | ⬜ |
-| 6 | MCP 工具接入 | ⬜ |
-| 7 | 持久化记忆 | ⬜ |
+| 3 | 流式输出 / 终端增量渲染 | ✅ |
+| 4 | MCP 工具集成 | ✅ |
+| 5 | TUI 交互界面 | ✅ |
+| 6 | 上下文管理（截断 + 摘要） | 🚧 |
+| 7 | 安全防护（人工确认 / Docker 隔离） | ⬜ |
+| 8 | 持久化记忆 | ⬜ |
+| 9 | 可观测性（日志、指标） | ⬜ |
 
 ---
 
-## 参考
+## ⚠️ 已知限制
 
-- [baby-llm/baby-agent](https://github.com/baby-llm/baby-agent) — 从基础调用到复杂 Agent 的分章节教学仓库
-- [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat) — Tool Calling 协议参考
+### 安全限制
+
+- **`bash` 无沙盒隔离**：直接在宿主机执行，仅适合本地开发
+- **无人工确认**：危险工具调用直接执行，没有交互式确认
+- **无权限控制**：所有工具以当前用户权限运行
+
+### 功能限制
+
+- **无持久化记忆**：每次启动都从空历史开始
+- **无 Token 用量统计**：不统计 token 消耗和费用
+- **无重试机制**：LLM API 调用失败直接返回错误
+- **上下文截断策略简单**：采用"保留最近 N 条消息"策略
+
+### 性能限制
+
+- **无并发控制**：单线程处理，不支持并发请求
+- **无资源限制**：无内存、CPU 使用限制
+- **无超时控制**：部分操作可能长时间阻塞
 
 ---
 
-## License
+## 🤝 贡献指南
 
-MIT（或你实际使用的 License）
+欢迎提交 Issue 和 Pull Request！
+
+### 开发环境设置
+
+1. 克隆项目
+2. 安装 Go 1.26+
+3. 运行 `go mod tidy`
+4. 配置环境变量
+5. 运行测试套件
+
+### 代码风格
+
+- 遵循 Go 标准代码风格
+- 添加适当的注释和文档
+- 确保测试覆盖率
+
+---
+
+## 📄 许可证
+
+MIT License
+
+---
+
+## 🔗 相关资源
+
+### 核心概念
+
+- [OpenAI Tool Calling](https://platform.openai.com/docs/guides/function-calling)
+- [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
+- [Baby Agent](https://github.com/baby-llm/baby-agent) - 参考项目
+- [Bubble Tea](https://github.com/charmbracelet/bubbletea) - TUI 框架
+
+### 工具和服务器
+
+- [MCP Filesystem Server](https://github.com/modelcontextprotocol/server-filesystem)
+- [MCP Git Server](https://github.com/modelcontextprotocol/server-git)
+- [OpenAI API Documentation](https://platform.openai.com/docs/api-reference)
+
+---
+
+## 🙏 致谢
+
+感谢以下项目和贡献者：
+
+- [baby-llm/baby-agent](https://github.com/baby-llm/baby-agent) - 教学参考
+- [charmbracelet/bubbletea](https://github.com/charmbracelet/bubbletea) - TUI 框架
+- [openai/openai-go](https://github.com/openai/openai-go) - LLM SDK
+- [modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk) - MCP SDK

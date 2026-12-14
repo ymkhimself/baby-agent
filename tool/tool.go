@@ -6,8 +6,6 @@ import (
 	"github.com/openai/openai-go/v4"
 )
 
-type AgentTool string
-
 const (
 	AgentToolRead  string = "read"
 	AgentToolWrite string = "write"
