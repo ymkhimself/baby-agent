@@ -7,10 +7,11 @@ import (
 )
 
 const (
-	AgentToolRead  string = "read"
-	AgentToolWrite string = "write"
-	AgentToolEdit  string = "edit"
-	AgentToolBash  string = "bash"
+	AgentToolRead        string    = "read"
+	AgentToolWrite       string    = "write"
+	AgentToolEdit        string    = "edit"
+	AgentToolBash        string    = "bash"
+	AgentToolLoadStorage string = "load_storage"
 )
 
 type Tool interface {

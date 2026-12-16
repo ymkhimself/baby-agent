@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 
 	"github.com/openai/openai-go/v4"
+	"github.com/ymkhimself/baby-agent/config"
+	ctxengine "github.com/ymkhimself/baby-agent/context"
+	"github.com/ymkhimself/baby-agent/llm"
 	"github.com/ymkhimself/baby-agent/tool"
 )
 
@@ -15,14 +18,14 @@ import (
  * agent loop的实现
  */
 type Agent struct {
-	model       string
-	client      openai.Client
-	messages    []openai.ChatCompletionMessageParamUnion
-	nativeTools map[string]tool.Tool
-	mcpClients  map[string]*McpClient
+	model         string
+	client        openai.Client
+	nativeTools   map[string]tool.Tool
+	mcpClients    map[string]*McpClient
+	contextEngine *ctxengine.Engine
 }
 
-func NewAgent(modelConfig *ModelConfig, systemPrompt string, tools []tool.Tool, mcpClients []*McpClient) *Agent {
+func NewAgent(modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
 
 	toolMap := make(map[string]tool.Tool)
 	for _, tool := range tools {
@@ -34,15 +37,15 @@ func NewAgent(modelConfig *ModelConfig, systemPrompt string, tools []tool.Tool, 
 		mcpClientMap[mcpClient.Name()] = mcpClient
 	}
 
-	agent := &Agent{
-		model:       modelConfig.Model,
-		messages:    make([]openai.ChatCompletionMessageParamUnion, 0),
-		nativeTools: toolMap,
-		client:      NewLLMClient(modelConfig),
-		mcpClients:  mcpClientMap,
-	}
+	contextEngine.Init(systemPrompt, ctxengine.TokenBudget{ContextWindow: modelConfig.ContextWindow})
 
-	agent.messages = append(agent.messages, openai.SystemMessage(systemPrompt))
+	agent := &Agent{
+		model:         modelConfig.Model,
+		nativeTools:   toolMap,
+		client:        llm.NewLLMClient(modelConfig),
+		mcpClients:    mcpClientMap,
+		contextEngine: contextEngine,
+	}
 
 	return agent
 }
@@ -82,53 +85,28 @@ func (agent *Agent) buildTools() []openai.ChatCompletionToolUnionParam {
 	return tools
 }
 
-// Run提供单次用户请求的tool loop,返回本轮结果的输出。
-func (agent *Agent) Run(ctx context.Context, query string) (string, error) {
-	agent.messages = append(agent.messages, openai.UserMessage(query))
-	var result string
-	for {
-		param := openai.ChatCompletionNewParams{
-			Model:    agent.model,
-			Messages: agent.messages,
-			Tools:    make([]openai.ChatCompletionToolUnionParam, 0),
-		}
-		param.Tools = agent.buildTools()
-		resp, err := agent.client.Chat.Completions.New(ctx, param)
-		if err != nil {
-			return "", fmt.Errorf("send completion request err:%w", err) // %w 可以保留错误链的传递,即使被包过了，也可以用erros.Is 判断原始类型
-		}
-		if len(resp.Choices) == 0 {
-			log.Printf("no choices returned, resp: %v", resp)
-			return "", nil
-		}
-		message := resp.Choices[0].Message
-		agent.messages = append(agent.messages, message.ToParam())
-		if len(message.ToolCalls) == 0 {
-			result = message.Content
-			break
-		}
-		for _, toolCall := range message.ToolCalls {
-			toolResult, err := agent.execute(ctx, toolCall.Function.Name, toolCall.Function.Arguments)
-			if err != nil {
-				toolResult = err.Error() // 把报错当成结果塞回去
-			}
-			log.Printf("tool call %s, argument %s, error:%v", toolCall.Function.Name, toolCall.Function.Arguments, err)
-			agent.messages = append(agent.messages, openai.ToolMessage(toolResult, toolCall.ID))
-		}
-	}
-	return result, nil
-}
-
 // 重置会话，其实就是把messages重置一下，变成系统prompt
 func (agent *Agent) ResetSession() {
-	agent.messages = []openai.ChatCompletionMessageParamUnion{openai.SystemMessage(CodingAgentSystemPrompt)}
+	agent.contextEngine.Reset()
 }
 
 func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan MessageVO) error {
-	// 为本轮次创建新的消息链。这样如果流式过程中失败或者终止了，不会污染历史上下文。
-	messages := make([]openai.ChatCompletionMessageParamUnion, 0, len(agent.messages)+1)
-	messages = append(messages, agent.messages...)
-	messages = append(messages, openai.UserMessage(query))
+	agent.contextEngine.SetPolicyEventHook(func(policyName string, running bool, err error) {
+		viewCh <- MessageVO{
+			Type: MessageTypePolicy,
+			Policy: &PolicyVO{
+				Name:    policyName,
+				Running: running,
+				Error:   err,
+			},
+		}
+	})
+	defer agent.contextEngine.SetPolicyEventHook(nil)
+	draft := agent.contextEngine.StartTurn(openai.UserMessage(query))
+
+	// 为本轮次创建新的消息链。草稿消息在 commit 前不会污染上下文。
+	messages := agent.contextEngine.BuildRequestMessages()
+	messages = append(messages, draft.NewMessages...)
 
 	for {
 		params := openai.ChatCompletionNewParams{
@@ -178,7 +156,12 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 			return nil
 		}
 		message := acc.Choices[0].Message
-		messages = append(messages, message.ToParam())
+		// 拼接assistant message 到整体消息链中
+		assistantMsg := message.ToParam()
+		messages = append(messages, assistantMsg)
+
+		draft.NewMessages = append(draft.NewMessages, assistantMsg)
+
 		if len(message.ToolCalls) == 0 {
 			break
 		}
@@ -201,11 +184,14 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 				}
 			}
 			log.Printf("tool call %s, arguments %s, error: %v", toolCall.Function.Name, toolCall.Function.Arguments, err)
-			messages = append(messages, openai.ToolMessage(toolResult, toolCall.ID))
+			// 返回 tool message 到整体消息链中
+			toolMsg := openai.ToolMessage(toolResult, toolCall.ID)
+			messages = append(messages, toolMsg)
+			draft.NewMessages = append(draft.NewMessages, toolMsg)
 		}
 	}
-	agent.messages = messages
-	return nil
+	err := agent.contextEngine.CommitTurn(ctx, draft)
+	return err
 }
 
 // reasoningText 从流式 delta 中提取思考内容。

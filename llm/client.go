@@ -1,4 +1,4 @@
-package main
+package llm
 
 import (
 	"sort"
@@ -6,9 +6,10 @@ import (
 
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
+	"github.com/ymkhimself/baby-agent/config"
 )
 
-func NewLLMClient(modelConfig *ModelConfig) openai.Client {
+func NewLLMClient(modelConfig config.ModelConfig) openai.Client {
 	opts := []option.RequestOption{
 		option.WithBaseURL(modelConfig.BaseURL),
 		option.WithAPIKey(modelConfig.ApiKey),

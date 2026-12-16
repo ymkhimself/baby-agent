@@ -10,13 +10,19 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/joho/godotenv"
+	"github.com/ymkhimself/baby-agent/config"
+	ctxengine "github.com/ymkhimself/baby-agent/context"
+	"github.com/ymkhimself/baby-agent/storage"
 	"github.com/ymkhimself/baby-agent/tool"
 )
 
 func main() {
 	_ = godotenv.Load()
 
-	modelConfig := NewModelConfig()
+	appConf, err := config.LoadAppConfig("config.json")
+	if err != nil {
+		log.Fatalf("Failed to config.json: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	mcpServerMap, err := LoadMcpServerConfig("mcp-server.json")
@@ -40,15 +46,26 @@ func main() {
 		}
 	}()
 
-	agent := NewAgent(modelConfig, CodingAgentSystemPrompt, []tool.Tool{
+	// 创建上下文引擎和 policy
+	store := storage.NewMemoryStorage()
+	summarizer := ctxengine.NewLLMSummarizer(appConf.LLMProviders.BackModel, 200)
+
+	policies := []ctxengine.Policy{
+		ctxengine.NewOffloadPolicy(store, 0.4, 0, 100),
+		ctxengine.NewSummaryPolicy(summarizer, 10, 20, 0.6),
+		ctxengine.NewTruncatePolicy(0, 0.85),
+	}
+	contextEngine := ctxengine.NewContextEngine(policies)
+	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, []tool.Tool{
 		tool.NewBashTool(),
 		// tool.NewWriteTool(),
 		// tool.NewReadTool(),
 		// tool.NewEditTool(),
-	}, mcpClients)
+		tool.NewLoadStorageTool(store),
+	}, mcpClients, contextEngine)
 
 	log.SetOutput(io.Discard)
-	p := tea.NewProgram(NewModel(agent, modelConfig.Model))
+	p := tea.NewProgram(NewModel(agent, appConf.LLMProviders.FrontModel.Model))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI failed: %v\n", err)
 		os.Exit(1)

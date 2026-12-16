@@ -1,6 +1,16 @@
-package main
+package config
 
-import "os"
+import (
+	"encoding/json"
+	"os"
+)
+
+type AppConfig struct {
+	LLMProviders struct {
+		FrontModel ModelConfig `json:"front_model"`
+		BackModel  ModelConfig `json:"back_model"`
+	} `json:"llm_providers"`
+}
 
 type ModelConfig struct {
 	BaseURL string `json:"base_url"`
@@ -30,4 +40,17 @@ func getEnvDefault(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+func LoadAppConfig(path string) (AppConfig, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	var config AppConfig
+	err = json.Unmarshal(content, &config)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	return config, nil
 }

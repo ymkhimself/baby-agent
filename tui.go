@@ -65,6 +65,22 @@ func NewError(content string) LogEntry {
 	return LogEntry{Title: "错误", Content: content, Style: errorStyle}
 }
 
+// NewPolicyRunning 创建策略运行中状态
+func NewPolicyRunning(name string) LogEntry {
+	return LogEntry{Title: "上下文策略", Content: fmt.Sprintf("%s (运行中...)", name), Style: policyStyle}
+}
+
+// UpdatePolicyCompleted 更新策略 log entry 为完成状态
+func (e *LogEntry) UpdatePolicyCompleted(success bool) {
+	status := "已完成"
+	if !success {
+		status = "已失败"
+	}
+	// 移除 " (运行中...)" 后缀并替换为完成状态
+	e.Content = strings.Replace(e.Content, " (运行中...)", "", 1)
+	e.Content = fmt.Sprintf("%s (%s)", e.Content, status)
+}
+
 // NewBorder 创建分隔线
 func NewBorder() LogEntry {
 	return LogEntry{Title: "", Content: strings.Repeat("─", 48), Style: borderStyle}
@@ -92,6 +108,7 @@ type activeStream struct {
 	streamClosed bool
 	doneReceived bool
 	doneErr      error
+	policyBody   int // 当前策略 log entry 的索引
 }
 
 type TuiViewModel struct {
@@ -122,6 +139,7 @@ var (
 	footerStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 	borderStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	contentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+	policyStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("228")).Bold(true)
 )
 
 func NewModel(agent *Agent, modelName string) *TuiViewModel {
@@ -303,6 +321,22 @@ func (m *TuiViewModel) handleStreamEvent(event MessageVO) {
 		}
 		m.logs = append(m.logs, NewError(*event.Content))
 		m.resetOutputSection()
+	case MessageTypePolicy:
+		if event.Policy == nil {
+			return
+		}
+		if event.Policy.Running {
+			// 策略开始：添加新的 log entry
+			m.logs = append(m.logs, NewPolicyRunning(event.Policy.Name))
+			m.active.policyBody = len(m.logs) - 1
+		} else {
+			// 策略结束：更新对应的 log entry
+			if m.active.policyBody >= 0 && m.active.policyBody < len(m.logs) {
+				m.logs[m.active.policyBody].UpdatePolicyCompleted(event.Policy.Error == nil)
+			}
+			m.active.policyBody = -1
+		}
+		m.refreshLogsViewportContent()
 	}
 }
 
@@ -341,31 +375,6 @@ func (m *TuiViewModel) handleStreamDone(msg streamDoneMsg) (tea.Model, tea.Cmd) 
 	return m.finalizeActiveStream()
 }
 
-func (m *TuiViewModel) finalizeActiveStream() (tea.Model, tea.Cmd) {
-	if m.active == nil {
-		m.state = stateIdle
-		return m, nil
-	}
-
-	err := m.active.doneErr
-	if m.state == stateAborting {
-		m.rollbackTurn()
-		m.notice = "已取消本轮输入。"
-		m.stopActiveStream()
-		m.state = stateIdle
-		return m, nil
-	}
-
-	m.stopActiveStream()
-	if err != nil {
-		m.logs = append(m.logs, NewError(err.Error()))
-	}
-	m.logs = append(m.logs, NewBorder())
-	m.state = stateIdle
-	m.refreshLogsViewportContent()
-	return m, nil
-}
-
 func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 	m.notice = ""
 	turnStart := len(m.logs)
@@ -380,6 +389,7 @@ func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 		turnLogLen:  turnStart,
 		reasonBody:  -1,
 		contentBody: -1,
+		policyBody:  -1,
 	}
 	m.state = stateRunning
 	m.refreshLogsViewportContent()
@@ -428,6 +438,44 @@ func (m *TuiViewModel) stopActiveStream() {
 		m.active.cancel()
 	}
 	m.active = nil
+}
+
+func (m *TuiViewModel) finalizePendingStates() {
+	if m.active == nil {
+		return
+	}
+	success := m.active.doneErr == nil
+	if m.active.policyBody >= 0 && m.active.policyBody < len(m.logs) {
+		m.logs[m.active.policyBody].UpdatePolicyCompleted(success)
+		m.active.policyBody = -1
+	}
+}
+
+func (m *TuiViewModel) finalizeActiveStream() (tea.Model, tea.Cmd) {
+	if m.active == nil {
+		m.state = stateIdle
+		return m, nil
+	}
+
+	m.finalizePendingStates()
+
+	err := m.active.doneErr
+	if m.state == stateAborting {
+		m.rollbackTurn()
+		m.notice = "已取消本轮输入。"
+		m.stopActiveStream()
+		m.state = stateIdle
+		return m, nil
+	}
+
+	m.stopActiveStream()
+	if err != nil {
+		m.logs = append(m.logs, NewError(err.Error()))
+	}
+	m.logs = append(m.logs, NewBorder())
+	m.state = stateIdle
+	m.refreshLogsViewportContent()
+	return m, nil
 }
 
 func (m *TuiViewModel) scrollUp(n int) {
