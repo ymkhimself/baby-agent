@@ -12,6 +12,7 @@ import (
 	ctxengine "github.com/ymkhimself/baby-agent/context"
 	"github.com/ymkhimself/baby-agent/llm"
 	"github.com/ymkhimself/baby-agent/tool"
+	"github.com/ymkhimself/baby-agent/types"
 )
 
 /**
@@ -90,18 +91,30 @@ func (agent *Agent) ResetSession() {
 	agent.contextEngine.Reset()
 }
 
-func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan MessageVO) error {
+func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan types.MessageVO) error {
 	agent.contextEngine.SetPolicyEventHook(func(policyName string, running bool, err error) {
-		viewCh <- MessageVO{
-			Type: MessageTypePolicy,
-			Policy: &PolicyVO{
+		viewCh <- types.MessageVO{
+			Type: types.MessageTypePolicy,
+			Policy: &types.PolicyVO{
 				Name:    policyName,
 				Running: running,
 				Error:   err,
 			},
 		}
 	})
+
+	agent.contextEngine.SetMemoryEventHook(func(running bool, err error) {
+		viewCh <- types.MessageVO{
+			Type: types.MessageTypeMemory,
+			Memory: &types.MemoryVO{
+				Running: running,
+				Error:   err,
+			},
+		}
+	})
+
 	defer agent.contextEngine.SetPolicyEventHook(nil)
+	defer agent.contextEngine.SetMemoryEventHook(nil)
 	draft := agent.contextEngine.StartTurn(openai.UserMessage(query))
 
 	// 为本轮次创建新的消息链。草稿消息在 commit 前不会污染上下文。
@@ -126,15 +139,15 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 				delta := chunk.Choices[0].Delta
 
 				if reasoningContent := reasoningText(delta); reasoningContent != "" {
-					viewCh <- MessageVO{
-						Type:             MessageTypeReasoning,
+					viewCh <- types.MessageVO{
+						Type:             types.MessageTypeReasoning,
 						ReasoningContent: &reasoningContent,
 					}
 				}
 				if delta.Content != "" {
 					content := delta.Content
-					viewCh <- MessageVO{
-						Type:    MessageTypeContent,
+					viewCh <- types.MessageVO{
+						Type:    types.MessageTypeContent,
 						Content: &content,
 					}
 				}
@@ -145,8 +158,8 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 		stream.Close()
 		if err := stream.Err(); err != nil {
 			errMsg := err.Error()
-			viewCh <- MessageVO{
-				Type:    MessageTypeError,
+			viewCh <- types.MessageVO{
+				Type:    types.MessageTypeError,
 				Content: &errMsg,
 			}
 			return err
@@ -167,9 +180,9 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 		}
 
 		for _, toolCall := range message.ToolCalls {
-			viewCh <- MessageVO{
-				Type: MessageTypeToolCall,
-				ToolCall: &ToolCallVO{
+			viewCh <- types.MessageVO{
+				Type: types.MessageTypeToolCall,
+				ToolCall: &types.ToolCallVO{
 					Name:      toolCall.Function.Name,
 					Arguments: toolCall.Function.Arguments,
 				},
@@ -178,8 +191,8 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 			toolResult, err := agent.execute(ctx, toolCall.Function.Name, toolCall.Function.Arguments)
 			if err != nil {
 				toolResult = err.Error()
-				viewCh <- MessageVO{
-					Type:    MessageTypeError,
+				viewCh <- types.MessageVO{
+					Type:    types.MessageTypeError,
 					Content: &toolResult,
 				}
 			}

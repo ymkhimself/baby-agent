@@ -6,12 +6,14 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/joho/godotenv"
 	"github.com/ymkhimself/baby-agent/config"
 	ctxengine "github.com/ymkhimself/baby-agent/context"
+	"github.com/ymkhimself/baby-agent/memory"
 	"github.com/ymkhimself/baby-agent/storage"
 	"github.com/ymkhimself/baby-agent/tool"
 )
@@ -55,7 +57,12 @@ func main() {
 		ctxengine.NewSummaryPolicy(summarizer, 10, 20, 0.6),
 		ctxengine.NewTruncatePolicy(0, 0.85),
 	}
-	contextEngine := ctxengine.NewContextEngine(policies)
+	
+	homeStorage := storage.NewFileSystemStorage(filepath.Join(GetHomeDir(), ".babyagent"))
+	workspaceStorage := storage.NewFileSystemStorage(filepath.Join(GetWorkspaceDir(), ".babyagent"))
+	memoryUpdater := memory.NewLLMMemoryUpdater(appConf.LLMProviders.BackModel)
+	multiLevelMemory, err := memory.NewMultiLevelMemory(homeStorage, workspaceStorage, memoryUpdater)
+	contextEngine := ctxengine.NewContextEngine(policies, multiLevelMemory)
 	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, []tool.Tool{
 		tool.NewBashTool(),
 		// tool.NewWriteTool(),

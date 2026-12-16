@@ -8,10 +8,11 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/ymkhimself/baby-agent/types"
 )
 
 type streamMsg struct {
-	event MessageVO
+	event types.MessageVO
 }
 
 type streamClosedMsg struct{}
@@ -81,6 +82,22 @@ func (e *LogEntry) UpdatePolicyCompleted(success bool) {
 	e.Content = fmt.Sprintf("%s (%s)", e.Content, status)
 }
 
+// NewMemoryRunning 创建记忆更新运行中状态
+func NewMemoryRunning() LogEntry {
+	return LogEntry{Title: "记忆更新", Content: "(运行中...)", Style: policyStyle}
+}
+
+// UpdateMemoryCompleted 更新记忆 log entry 为完成状态
+func (e *LogEntry) UpdateMemoryCompleted(success bool) {
+	status := "已完成"
+	if !success {
+		status = "已失败"
+	}
+	// 移除 "(运行中...)" 后缀并替换为完成状态
+	e.Content = strings.Replace(e.Content, "(运行中...)", "", 1)
+	e.Content = fmt.Sprintf("%s (%s)", e.Content, status)
+}
+
 // NewBorder 创建分隔线
 func NewBorder() LogEntry {
 	return LogEntry{Title: "", Content: strings.Repeat("─", 48), Style: borderStyle}
@@ -99,7 +116,7 @@ func (e *LogEntry) Render() string {
 }
 
 type activeStream struct {
-	events <-chan MessageVO
+	events <-chan types.MessageVO
 	cancel context.CancelFunc
 
 	turnLogLen   int
@@ -109,6 +126,7 @@ type activeStream struct {
 	doneReceived bool
 	doneErr      error
 	policyBody   int // 当前策略 log entry 的索引
+	memoryBody   int // 当前记忆更新 log entry 的索引
 }
 
 type TuiViewModel struct {
@@ -159,7 +177,7 @@ func (m *TuiViewModel) Init() tea.Cmd {
 	return nil
 }
 
-func waitStreamEvent(ch <-chan MessageVO) tea.Cmd {
+func waitStreamEvent(ch <-chan types.MessageVO) tea.Cmd {
 	return func() tea.Msg {
 		msg, ok := <-ch
 		if !ok {
@@ -283,13 +301,13 @@ func (m *TuiViewModel) handleSubmit() (tea.Model, tea.Cmd) {
 	return m.startNewTurn(query)
 }
 
-func (m *TuiViewModel) handleStreamEvent(event MessageVO) {
+func (m *TuiViewModel) handleStreamEvent(event types.MessageVO) {
 	if m.active == nil || m.state == stateAborting {
 		return
 	}
 
 	switch event.Type {
-	case MessageTypeReasoning:
+	case types.MessageTypeReasoning:
 		if event.ReasoningContent == nil {
 			return
 		}
@@ -299,7 +317,7 @@ func (m *TuiViewModel) handleStreamEvent(event MessageVO) {
 		} else {
 			m.logs[m.active.reasonBody].AppendContent(*event.ReasoningContent)
 		}
-	case MessageTypeContent:
+	case types.MessageTypeContent:
 		if event.Content == nil {
 			return
 		}
@@ -309,19 +327,19 @@ func (m *TuiViewModel) handleStreamEvent(event MessageVO) {
 		} else {
 			m.logs[m.active.contentBody].AppendContent(*event.Content)
 		}
-	case MessageTypeToolCall:
+	case types.MessageTypeToolCall:
 		if event.ToolCall == nil {
 			return
 		}
 		m.logs = append(m.logs, NewTool(fmt.Sprintf("%s(%s)", event.ToolCall.Name, event.ToolCall.Arguments)))
 		m.resetOutputSection()
-	case MessageTypeError:
+	case types.MessageTypeError:
 		if event.Content == nil {
 			return
 		}
 		m.logs = append(m.logs, NewError(*event.Content))
 		m.resetOutputSection()
-	case MessageTypePolicy:
+	case types.MessageTypePolicy:
 		if event.Policy == nil {
 			return
 		}
@@ -335,6 +353,23 @@ func (m *TuiViewModel) handleStreamEvent(event MessageVO) {
 				m.logs[m.active.policyBody].UpdatePolicyCompleted(event.Policy.Error == nil)
 			}
 			m.active.policyBody = -1
+		}
+		m.refreshLogsViewportContent()
+
+	case types.MessageTypeMemory:
+		if event.Memory == nil {
+			return
+		}
+		if event.Memory.Running {
+			// 记忆更新开始：添加新的 log entry
+			m.logs = append(m.logs, NewMemoryRunning())
+			m.active.memoryBody = len(m.logs) - 1
+		} else {
+			// 记忆更新结束：更新对应的 log entry
+			if m.active.memoryBody >= 0 && m.active.memoryBody < len(m.logs) {
+				m.logs[m.active.memoryBody].UpdateMemoryCompleted(event.Memory.Error == nil)
+			}
+			m.active.memoryBody = -1
 		}
 		m.refreshLogsViewportContent()
 	}
@@ -380,7 +415,7 @@ func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 	turnStart := len(m.logs)
 	m.logs = append(m.logs, NewContent(query))
 
-	streamC := make(chan MessageVO)
+	streamC := make(chan types.MessageVO)
 	doneC := make(chan error)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.active = &activeStream{
@@ -390,6 +425,7 @@ func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 		reasonBody:  -1,
 		contentBody: -1,
 		policyBody:  -1,
+		memoryBody:  -1,
 	}
 	m.state = stateRunning
 	m.refreshLogsViewportContent()
@@ -448,6 +484,10 @@ func (m *TuiViewModel) finalizePendingStates() {
 	if m.active.policyBody >= 0 && m.active.policyBody < len(m.logs) {
 		m.logs[m.active.policyBody].UpdatePolicyCompleted(success)
 		m.active.policyBody = -1
+	}
+	if m.active.memoryBody >= 0 && m.active.memoryBody < len(m.logs) {
+		m.logs[m.active.memoryBody].UpdateMemoryCompleted(success)
+		m.active.memoryBody = -1
 	}
 }
 

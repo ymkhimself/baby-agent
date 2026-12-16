@@ -3,40 +3,26 @@ package context
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"runtime"
 	"strings"
 
 	"github.com/openai/openai-go/v4"
+	"github.com/ymkhimself/baby-agent/memory"
+	"github.com/ymkhimself/baby-agent/types"
 )
 
-type OpenAIMessage = openai.ChatCompletionMessageParamUnion
+// OpenAIMessage 保留包内别名，避免内部引用点全部改写。
+type OpenAIMessage = types.OpenAIMessage
 
-// GetRoleName 从消息中获取角色名称（不依赖 GetRole()）
+// GetRoleName 转发到 types 包，保持 context 内部调用不变。
 func GetRoleName(message OpenAIMessage) string {
-	if message.OfSystem != nil {
-		return "system"
-	}
-	if message.OfUser != nil {
-		return "user"
-	}
-	if message.OfAssistant != nil {
-		return "assistant"
-	}
-	if message.OfTool != nil {
-		return "tool"
-	}
-	if message.OfDeveloper != nil {
-		return "developer"
-	}
-	if message.OfFunction != nil {
-		return "function"
-	}
-	return "unknown"
+	return types.GetRoleName(message)
 }
 
 type messageWrap struct {
-	Message OpenAIMessage
+	Message types.OpenAIMessage
 	Tokens  int
 }
 
@@ -47,6 +33,8 @@ type Engine struct {
 	onPolicyEvent        func(policyName string, running bool, err error)
 	contextTokens        int
 	contextWindow        int
+	onMemoryEvent        func(running bool, err error)
+	memory               memory.Memory
 }
 
 type TokenBudget struct {
@@ -54,14 +42,15 @@ type TokenBudget struct {
 }
 
 type TurnDraft struct {
-	NewMessages []OpenAIMessage
+	NewMessages []types.OpenAIMessage
 }
 
-func NewContextEngine(policies []Policy) *Engine {
+func NewContextEngine(policies []Policy, memory memory.Memory) *Engine {
 	return &Engine{
 		policies:      policies,
 		messages:      make([]messageWrap, 0),
 		contextWindow: 200000, // 默认上下文大小
+		memory:        memory,
 	}
 }
 
@@ -73,8 +62,8 @@ func (e *Engine) Init(systemPrompt string, budget TokenBudget) {
 }
 
 // 上下文由引擎管理，构建请求中的消息也由引擎完成
-func (e *Engine) BuildRequestMessages() []OpenAIMessage {
-	result := make([]OpenAIMessage, 0, len(e.messages)+1)
+func (e *Engine) BuildRequestMessages() []types.OpenAIMessage {
+	result := make([]types.OpenAIMessage, 0, len(e.messages)+1)
 	if e.systemPromptTemplate != "" {
 		result = append(result, openai.SystemMessage(e.BuildSystemPrompt()))
 	}
@@ -105,6 +94,21 @@ func (e *Engine) CommitTurn(ctx context.Context, draft TurnDraft) error {
 		e.contextTokens = previousTokens
 		return err
 	}
+
+	if e.memory != nil {
+		if e.onMemoryEvent != nil {
+			e.onMemoryEvent(true, nil)
+		}
+		err := e.memory.Update(ctx, draft.NewMessages)
+
+		if e.onMemoryEvent != nil {
+			e.onMemoryEvent(false, err)
+		}
+		if err != nil {
+			log.Printf("update memory: %v", err)
+		}
+	}
+
 	return nil
 
 }
@@ -158,7 +162,11 @@ func (e *Engine) BuildSystemPrompt() string {
 	cwd, _ := os.Getwd()
 	replaceMap["{workspace_path}"] = cwd
 
-	// todo 集成 memory
+	if e.memory != nil {
+		replaceMap["{memory}"] = e.memory.String()
+	} else {
+		replaceMap["{memory}"] = ""
+	}
 
 	prompt := e.systemPromptTemplate
 	for k, v := range replaceMap {
@@ -171,4 +179,8 @@ func (e *Engine) BuildSystemPrompt() string {
 func (e *Engine) Reset() {
 	e.messages = make([]messageWrap, 0)
 	e.contextTokens = 0
+}
+
+func (e *Engine) SetMemoryEventHook(hook func(running bool, err error)) {
+	e.onMemoryEvent = hook
 }

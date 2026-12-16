@@ -46,7 +46,7 @@ func (p *fakePolicy) Apply(_ context.Context, e *Engine) (PolicyResult, error) {
 }
 
 func newTestEngine(policies ...Policy) *Engine {
-	e := NewContextEngine(policies)
+	e := NewContextEngine(policies, nil)
 	e.Init("you are {runtime} at {workspace_path}", TokenBudget{ContextWindow: 1000})
 	return e
 }

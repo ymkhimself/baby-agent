@@ -1,4 +1,4 @@
-package main
+package types
 
 const (
 	MessageTypeReasoning = "reasoning"
@@ -6,6 +6,7 @@ const (
 	MessageTypeToolCall  = "tool_call"
 	MessageTypeError     = "error"
 	MessageTypePolicy    = "policy"
+	MessageTypeMemory    = "memory"
 )
 
 type MessageVO struct {
@@ -14,6 +15,7 @@ type MessageVO struct {
 	Content          *string     `json:"content"`
 	ToolCall         *ToolCallVO `json:"tool,omitempty"`
 	Policy           *PolicyVO   `json:"policy,omitempty"`
+	Memory           *MemoryVO   `json:"memory,omitempty"`
 }
 
 type ToolCallVO struct {
@@ -25,4 +27,10 @@ type PolicyVO struct {
 	Name    string `json:"name"`    // 策略名称
 	Running bool   `json:"running"` // 是否正在执行
 	Error   error  `json:"error"`
+}
+
+// MemoryVO 记忆更新状态
+type MemoryVO struct {
+	Running bool  `json:"running"` // 是否正在执行
+	Error   error `json:"error"`
 }
