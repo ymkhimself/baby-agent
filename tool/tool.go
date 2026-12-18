@@ -7,11 +7,15 @@ import (
 )
 
 const (
-	AgentToolRead        string    = "read"
-	AgentToolWrite       string    = "write"
-	AgentToolEdit        string    = "edit"
-	AgentToolBash        string    = "bash"
-	AgentToolLoadStorage string = "load_storage"
+	AgentToolRead  string = "read"
+	AgentToolWrite string = "write"
+	AgentToolEdit  string = "edit"
+	AgentToolBash  string = "bash"
+
+	AgentToolLoadStorage    string = "load_storage"
+	AgentToolSemanticSearch string = "semantic_search"
+	AgentToolFullTextSearch string = "full_text_search"
+	AgentToolHybridSearch   string = "hybrid_search"
 )
 
 type Tool interface {
