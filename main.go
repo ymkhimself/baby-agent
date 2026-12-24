@@ -25,15 +25,15 @@ import (
 func main() {
 	_ = godotenv.Load()
 
-	// RAG 链路的独立测试入口，不启动 TUI、不接入 agent。
-	// 用法：go run . rag-test [目录] [查询]
-	if len(os.Args) > 1 && os.Args[1] == "rag-test" {
-		if err := ragTestMain(); err != nil {
-			fmt.Fprintf(os.Stderr, "rag-test failed: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
+	// // RAG 链路的独立测试入口，不启动 TUI、不接入 agent。
+	// // 用法：go run . rag-test [目录] [查询]
+	// if len(os.Args) > 1 && os.Args[1] == "rag-test" {
+	// 	if err := ragTestMain(); err != nil {
+	// 		fmt.Fprintf(os.Stderr, "rag-test failed: %v\n", err)
+	// 		os.Exit(1)
+	// 	}
+	// 	return
+	// }
 
 	appConf, err := config.LoadAppConfig("config.json")
 	if err != nil {
@@ -80,11 +80,20 @@ func main() {
 		log.Fatalf("Failed to create multi-level memory: %v", err)
 	}
 	contextEngine := ctxengine.NewContextEngine(policies, multiLevelMemory)
-	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, []tool.Tool{
-		tool.NewBashTool(),
-		// tool.NewWriteTool(),
-		// tool.NewReadTool(),
-		// tool.NewEditTool(),
+
+	confirmConfig := ToolConfirmConfig{
+		RequireConfirmTools: map[string]bool{
+			"bash": true, // bash 命令需要确认
+		},
+	}
+
+	bashTool, bashWarn := tool.CreateBashTool(GetWorkspaceDir())
+	if bashWarn != nil {
+		log.Printf("WARNING: %v", bashWarn)
+	}
+
+	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, confirmConfig, []tool.Tool{
+		bashTool,
 		tool.NewLoadStorageTool(store),
 	}, mcpClients, contextEngine)
 

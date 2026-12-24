@@ -27,6 +27,7 @@ const (
 	stateIdle runState = iota
 	stateRunning
 	stateAborting
+	stateAwaitingConfirmation
 )
 
 // LogEntry 日志条目结构体
@@ -118,6 +119,9 @@ func (e *LogEntry) Render() string {
 type activeStream struct {
 	events <-chan types.MessageVO
 	cancel context.CancelFunc
+	ctx    context.Context
+
+	confirmCh chan types.ConfirmationAction
 
 	turnLogLen   int
 	reasonBody   int
@@ -139,7 +143,10 @@ type TuiViewModel struct {
 	state  runState
 	active *activeStream
 
-	notice string
+	// 工具确认相关
+	confirmOptions     []string
+	selectedConfirmIdx int
+	notice             string
 
 	width  int
 	height int
@@ -158,6 +165,11 @@ var (
 	borderStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	contentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	policyStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("228")).Bold(true)
+	confirmStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("226")).Bold(true)
+
+	confirmBoxStyle      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+	confirmSelectedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("226")).Bold(true)
+	confirmOptionStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 )
 
 func NewModel(agent *Agent, modelName string) *TuiViewModel {
@@ -166,10 +178,12 @@ func NewModel(agent *Agent, modelName string) *TuiViewModel {
 	vp.MouseWheelEnabled = false
 
 	return &TuiViewModel{
-		modelName:    modelName,
-		agent:        agent,
-		logs:         make([]LogEntry, 0),
-		logsViewport: vp,
+		modelName:          modelName,
+		agent:              agent,
+		logs:               make([]LogEntry, 0),
+		logsViewport:       vp,
+		confirmOptions:     []string{"允许", "拒绝", "始终允许"},
+		selectedConfirmIdx: 0,
 	}
 }
 
@@ -242,9 +256,17 @@ func (m *TuiViewModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.stopActiveStream()
 		return m, tea.Quit
 	case "up":
+		if m.state == stateAwaitingConfirmation {
+			m.selectedConfirmIdx = (m.selectedConfirmIdx - 1 + len(m.confirmOptions)) % len(m.confirmOptions)
+			return m, nil
+		}
 		m.scrollUp(1)
 		return m, nil
 	case "down":
+		if m.state == stateAwaitingConfirmation {
+			m.selectedConfirmIdx = (m.selectedConfirmIdx + 1) % len(m.confirmOptions)
+			return m, nil
+		}
 		m.scrollDown(1)
 		return m, nil
 	case "pgup":
@@ -260,8 +282,20 @@ func (m *TuiViewModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.logsViewport.GotoBottom()
 		return m, nil
 	case "enter":
+		if m.state == stateAwaitingConfirmation {
+			return m.handleConfirmSelection()
+		}
 		return m.handleSubmit()
 	case "esc":
+		if m.state == stateAwaitingConfirmation {
+			// ESC 直接取消本轮；cancel 会唤醒 agent 的确认 select，
+			// 避免模型重试同一工具时永久阻塞在 confirmCh 上。
+			if m.active != nil && m.active.cancel != nil {
+				m.active.cancel()
+			}
+			m.state = stateAborting
+			return m, nil
+		}
 		m.abortCurrentTurn()
 		return m, nil
 	case "backspace":
@@ -279,6 +313,31 @@ func (m *TuiViewModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key := msg.Key(); key.Text != "" {
 		m.input += key.Text
 	}
+	return m, nil
+}
+
+func (m *TuiViewModel) handleConfirmSelection() (tea.Model, tea.Cmd) {
+	if m.active == nil || m.active.confirmCh == nil {
+		return m, nil
+	}
+
+	var action types.ConfirmationAction
+	switch m.selectedConfirmIdx {
+	case 0:
+		action = types.ConfirmAllow
+	case 1:
+		action = types.ConfirmReject
+	case 2:
+		action = types.ConfirmAlwaysAllow
+	}
+
+	select {
+	case m.active.confirmCh <- action:
+	case <-m.active.ctx.Done():
+	}
+
+	m.state = stateRunning
+	m.selectedConfirmIdx = 0
 	return m, nil
 }
 
@@ -339,6 +398,13 @@ func (m *TuiViewModel) handleStreamEvent(event types.MessageVO) {
 		}
 		m.logs = append(m.logs, NewError(*event.Content))
 		m.resetOutputSection()
+	case types.MessageTypeToolConfirm:
+		if event.ToolConfirmationRequest == nil {
+			return
+		}
+		m.logs = append(m.logs, NewToolConfirmation(event.ToolConfirmationRequest.ToolName, event.ToolConfirmationRequest.Arguments))
+		m.state = stateAwaitingConfirmation
+		m.selectedConfirmIdx = 0
 	case types.MessageTypePolicy:
 		if event.Policy == nil {
 			return
@@ -417,8 +483,11 @@ func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 
 	streamC := make(chan types.MessageVO)
 	doneC := make(chan error)
+	confirmCh := make(chan types.ConfirmationAction)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.active = &activeStream{
+		ctx:         ctx,
+		confirmCh:   confirmCh,
 		events:      streamC,
 		cancel:      cancel,
 		turnLogLen:  turnStart,
@@ -431,10 +500,11 @@ func (m *TuiViewModel) startNewTurn(query string) (tea.Model, tea.Cmd) {
 	m.refreshLogsViewportContent()
 
 	go func() {
-		err := m.agent.RunStreaming(ctx, query, streamC)
+		err := m.agent.RunStreaming(ctx, query, streamC, confirmCh)
 		close(streamC)
 		doneC <- err
 		close(doneC)
+		close(confirmCh)
 	}()
 
 	return m, tea.Batch(waitStreamEvent(streamC), waitStreamDone(doneC))
@@ -600,6 +670,12 @@ func (m *TuiViewModel) View() tea.View {
 	b.WriteString("\n")
 	b.WriteString(m.logsViewport.View())
 
+	// 如果在确认状态，渲染确认框
+	if m.state == stateAwaitingConfirmation {
+		b.WriteString("\n")
+		b.WriteString(m.renderConfirmBox())
+	}
+
 	b.WriteString("\n")
 	if m.state != stateIdle {
 		b.WriteString(footerStyle.Render("模型响应中，输入暂不可用。"))
@@ -619,4 +695,39 @@ func (m *TuiViewModel) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
+}
+
+func (m *TuiViewModel) renderConfirmBox() string {
+	var b strings.Builder
+	maxWidth := 40
+	if m.width > 0 && m.width < maxWidth {
+		maxWidth = m.width - 4
+	}
+
+	for i, option := range m.confirmOptions {
+		var line string
+		if i == m.selectedConfirmIdx {
+			line = fmt.Sprintf("  ▶ %s", option)
+			line = confirmSelectedStyle.Render(line)
+		} else {
+			line = fmt.Sprintf("    %s", option)
+			line = confirmOptionStyle.Render(line)
+		}
+		b.WriteString(line)
+		if i < len(m.confirmOptions)-1 {
+			b.WriteString("\n")
+		}
+	}
+
+	return confirmBoxStyle.Width(maxWidth).Render(b.String())
+}
+
+// NewToolConfirmation 创建工具确认请求
+func NewToolConfirmation(toolName, arguments string) LogEntry {
+	content := fmt.Sprintf("%s(%s)", toolName, arguments)
+	return LogEntry{
+		Title:   "工具确认",
+		Content: content,
+		Style:   confirmStyle,
+	}
 }

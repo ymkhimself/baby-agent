@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"encoding/json"
-	"errors"
 	"log"
 
 	"github.com/openai/openai-go/v4"
@@ -15,58 +14,44 @@ import (
 	"github.com/ymkhimself/baby-agent/types"
 )
 
+type ToolConfirmConfig struct {
+	RequireConfirmTools map[string]bool
+}
+
 /**
  * agent loop的实现
  */
 type Agent struct {
-	model         string
-	client        openai.Client
-	nativeTools   map[string]tool.Tool
-	mcpClients    map[string]*McpClient
-	contextEngine *ctxengine.Engine
+	confirmConfig    ToolConfirmConfig
+	alwaysAllowTools map[string]bool
+	model            string
+	client           openai.Client
+	nativeTools      map[string]tool.Tool
+	mcpClients       map[string]*McpClient
+	contextEngine    *ctxengine.Engine
 }
 
-func NewAgent(modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
-
-	toolMap := make(map[string]tool.Tool)
-	for _, tool := range tools {
-		toolMap[tool.ToolName()] = tool
+func NewAgent(modelConfig config.ModelConfig, systemPrompt string, confirmConfig ToolConfirmConfig, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
+	a := Agent{
+		confirmConfig:    confirmConfig,
+		alwaysAllowTools: make(map[string]bool),
+		model:            modelConfig.Model,
+		client:           llm.NewLLMClient(modelConfig),
+		contextEngine:    contextEngine,
+		nativeTools:      make(map[string]tool.Tool),
+		mcpClients:       make(map[string]*McpClient),
 	}
 
-	mcpClientMap := make(map[string]*McpClient)
+	a.contextEngine.Init(systemPrompt, ctxengine.TokenBudget{ContextWindow: modelConfig.ContextWindow})
+
+	for _, t := range tools {
+		a.nativeTools[t.ToolName()] = t
+	}
 	for _, mcpClient := range mcpClients {
-		mcpClientMap[mcpClient.Name()] = mcpClient
+		a.mcpClients[mcpClient.Name()] = mcpClient
 	}
 
-	contextEngine.Init(systemPrompt, ctxengine.TokenBudget{ContextWindow: modelConfig.ContextWindow})
-
-	agent := &Agent{
-		model:         modelConfig.Model,
-		nativeTools:   toolMap,
-		client:        llm.NewLLMClient(modelConfig),
-		mcpClients:    mcpClientMap,
-		contextEngine: contextEngine,
-	}
-
-	return agent
-}
-
-func (agent *Agent) execute(ctx context.Context, name string, arguments string) (string, error) {
-	// 判断 native tool
-	t, ok := agent.nativeTools[name]
-	if ok {
-		return t.Execute(ctx, arguments)
-	}
-	// 判断 MCP Tool
-	for _, mcpClient := range agent.mcpClients {
-		for _, t := range mcpClient.GetTools() {
-			if string(t.ToolName()) != name {
-				continue
-			}
-			return t.Execute(ctx, arguments)
-		}
-	}
-	return "", errors.New("tool not found")
+	return &a
 }
 
 func (agent *Agent) buildTools() []openai.ChatCompletionToolUnionParam {
@@ -91,7 +76,7 @@ func (agent *Agent) ResetSession() {
 	agent.contextEngine.Reset()
 }
 
-func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan types.MessageVO) error {
+func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan types.MessageVO, confirmCh chan types.ConfirmationAction) error {
 	agent.contextEngine.SetPolicyEventHook(func(policyName string, running bool, err error) {
 		viewCh <- types.MessageVO{
 			Type: types.MessageTypePolicy,
@@ -187,8 +172,49 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 					Arguments: toolCall.Function.Arguments,
 				},
 			}
+			t, ok := agent.findTool(toolCall.Function.Name)
+			if !ok {
+				content := "tool not found"
+				viewCh <- types.MessageVO{
+					Type:    types.MessageTypeError,
+					Content: &content,
+				}
+				toolMsg := openai.ToolMessage("tool not found", toolCall.ID)
+				messages = append(messages, toolMsg)
+				draft.NewMessages = append(draft.NewMessages, toolMsg)
+				continue
+			}
 
-			toolResult, err := agent.execute(ctx, toolCall.Function.Name, toolCall.Function.Arguments)
+			toolName := t.ToolName()
+			needConfirm := agent.confirmConfig.RequireConfirmTools[toolName] && !agent.alwaysAllowTools[toolName]
+			if needConfirm {
+				confirmReq := types.ToolConfirmationVO{
+					ToolName:  toolCall.Function.Name,
+					Arguments: toolCall.Function.Arguments,
+				}
+				viewCh <- types.MessageVO{
+					Type:                    types.MessageTypeToolConfirm,
+					ToolConfirmationRequest: &confirmReq,
+				}
+				select {
+				case <-ctx.Done():
+					return nil
+				case action := <-confirmCh:
+					switch action {
+					case types.ConfirmReject:
+						toolMsg := openai.ToolMessage("user rejected tool call", toolCall.ID)
+						messages = append(messages, toolMsg)
+						draft.NewMessages = append(draft.NewMessages, toolMsg)
+						continue
+					case types.ConfirmAlwaysAllow:
+						agent.alwaysAllowTools[toolName] = true
+					case types.ConfirmAllow:
+						// do nothing
+					}
+				}
+			}
+
+			toolResult, err := t.Execute(ctx, toolCall.Function.Arguments)
 			if err != nil {
 				toolResult = err.Error()
 				viewCh <- types.MessageVO{
@@ -202,9 +228,32 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 			messages = append(messages, toolMsg)
 			draft.NewMessages = append(draft.NewMessages, toolMsg)
 		}
+		// 每次循环后检查 context 是否被取消（用户按 ESC）
+		select {
+		case <-ctx.Done():
+			// 用户按 ESC，保存消息但不执行 policies/memory
+			_ = agent.contextEngine.CommitTurn(ctx, draft, true)
+			return nil
+		default:
+		}
 	}
-	err := agent.contextEngine.CommitTurn(ctx, draft)
+	err := agent.contextEngine.CommitTurn(ctx, draft, false)
 	return err
+}
+
+func (a *Agent) findTool(toolName string) (tool.Tool, bool) {
+	t, ok := a.nativeTools[toolName]
+	if ok {
+		return t, true
+	}
+	for _, mcpClient := range a.mcpClients {
+		for _, t := range mcpClient.GetTools() {
+			if string(t.ToolName()) == toolName {
+				return t, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // reasoningText 从流式 delta 中提取思考内容。

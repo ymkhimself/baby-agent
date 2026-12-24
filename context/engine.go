@@ -79,7 +79,7 @@ func (e *Engine) StartTurn(userMsg OpenAIMessage) TurnDraft {
 	}
 }
 
-func (e *Engine) CommitTurn(ctx context.Context, draft TurnDraft) error {
+func (e *Engine) CommitTurn(ctx context.Context, draft TurnDraft, skipPoliciesAndMemory bool) error {
 	previousMessages := e.messages
 	previousTokens := e.contextTokens
 
