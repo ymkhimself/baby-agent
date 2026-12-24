@@ -101,6 +101,7 @@ func main() {
 	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, confirmConfig, []tool.Tool{
 		bashTool,
 		tool.NewLoadStorageTool(store),
+		&tool.LoadSkill{},
 	}, mcpClients, contextEngine)
 
 	log.SetOutput(io.Discard)

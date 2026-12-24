@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ymkhimself/baby-agent/util"
 )
@@ -24,7 +25,21 @@ type Manager struct {
 }
 
 func (m *Manager) FormatForPrompt() string {
-	return ""
+	if len(m.skills) == 0 {
+		return "No skills available."
+	}
+
+	var sb strings.Builder
+	sb.WriteString("You have access to the following skills. ")
+	sb.WriteString("When a user request matches a skill's purpose, use the `load_skill` tool to load the full skill instructions.\n\n")
+
+	for _, loadedSkill := range m.skills {
+		// The model must call load_skill with the ID (directory name), so print
+		// that rather than the display name.
+		sb.WriteString(fmt.Sprintf("- **%s**: %s\n", loadedSkill.ID, loadedSkill.Description))
+	}
+
+	return sb.String()
 }
 
 func (m *Manager) LoadAll() error {
