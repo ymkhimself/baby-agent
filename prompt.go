@@ -1,6 +1,5 @@
 package main
 
-
 const CodingAgentSystemPrompt = `# BabyAgent
 
 You are BabyAgent, a helpful coding assistant.
@@ -13,6 +12,9 @@ Your workspace is at: {workspace_path}
 
 ## Memory
 {memory}
+
+## Skills
+{skills}
 
 ## Guidelines
 - State intent before tool calls, but NEVER predict or claim results before receiving them.

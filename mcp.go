@@ -16,6 +16,7 @@ import (
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/shared"
 	"github.com/ymkhimself/baby-agent/tool"
+	"github.com/ymkhimself/baby-agent/util"
 )
 
 type McpServerConfig struct {
@@ -114,7 +115,7 @@ type McpClient struct {
 
 func initRunningVars() map[string]string {
 	runningVars := map[string]string{
-		"${workspaceFolder}": GetWorkspaceDir(),
+		"${workspaceFolder}": util.GetWorkspaceDir(),
 	}
 	return runningVars
 }

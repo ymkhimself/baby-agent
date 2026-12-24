@@ -16,6 +16,7 @@ const (
 	AgentToolSemanticSearch string = "semantic_search"
 	AgentToolFullTextSearch string = "full_text_search"
 	AgentToolHybridSearch   string = "hybrid_search"
+	AgentToolLoadSkill      string = "load_skill"
 )
 
 type Tool interface {

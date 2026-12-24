@@ -35,6 +35,7 @@ type Engine struct {
 	contextWindow        int
 	onMemoryEvent        func(running bool, err error)
 	memory               memory.Memory
+	skillManager         SkillManager
 }
 
 type TokenBudget struct {
@@ -45,12 +46,19 @@ type TurnDraft struct {
 	NewMessages []types.OpenAIMessage
 }
 
-func NewContextEngine(policies []Policy, memory memory.Memory) *Engine {
+// SkillManager is the interface for accessing skill metadata.
+type SkillManager interface {
+	FormatForPrompt() string
+	LoadAll() error
+}
+
+func NewContextEngine(policies []Policy, memory memory.Memory, skillManager SkillManager) *Engine {
 	return &Engine{
 		policies:      policies,
 		messages:      make([]messageWrap, 0),
 		contextWindow: 200000, // 默认上下文大小
 		memory:        memory,
+		skillManager:  skillManager,
 	}
 }
 
@@ -166,6 +174,11 @@ func (e *Engine) BuildSystemPrompt() string {
 		replaceMap["{memory}"] = e.memory.String()
 	} else {
 		replaceMap["{memory}"] = ""
+	}
+	if e.skillManager != nil {
+		replaceMap["{skills}"] = e.skillManager.FormatForPrompt()
+	} else {
+		replaceMap["{skills}"] = "No skills available."
 	}
 
 	prompt := e.systemPromptTemplate

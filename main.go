@@ -18,8 +18,10 @@ import (
 	"github.com/ymkhimself/baby-agent/index"
 	"github.com/ymkhimself/baby-agent/memory"
 	"github.com/ymkhimself/baby-agent/rag"
+	"github.com/ymkhimself/baby-agent/skill"
 	"github.com/ymkhimself/baby-agent/storage"
 	"github.com/ymkhimself/baby-agent/tool"
+	"github.com/ymkhimself/baby-agent/util"
 )
 
 func main() {
@@ -72,14 +74,18 @@ func main() {
 		ctxengine.NewTruncatePolicy(0, 0.85),
 	}
 
-	homeStorage := storage.NewFileSystemStorage(filepath.Join(GetHomeDir(), ".babyagent"))
-	workspaceStorage := storage.NewFileSystemStorage(filepath.Join(GetWorkspaceDir(), ".babyagent"))
+	homeStorage := storage.NewFileSystemStorage(filepath.Join(util.GetHomeDir(), ".babyagent"))
+	workspaceStorage := storage.NewFileSystemStorage(filepath.Join(util.GetWorkspaceDir(), ".babyagent"))
 	memoryUpdater := memory.NewLLMMemoryUpdater(appConf.LLMProviders.BackModel)
 	multiLevelMemory, err := memory.NewMultiLevelMemory(homeStorage, workspaceStorage, memoryUpdater)
 	if err != nil {
 		log.Fatalf("Failed to create multi-level memory: %v", err)
 	}
-	contextEngine := ctxengine.NewContextEngine(policies, multiLevelMemory)
+	skillManager := skill.NewManager()
+	if err := skillManager.LoadAll(); err != nil {
+		log.Printf("Failed to load skills: %v", err)
+	}
+	contextEngine := ctxengine.NewContextEngine(policies, multiLevelMemory, skillManager)
 
 	confirmConfig := ToolConfirmConfig{
 		RequireConfirmTools: map[string]bool{
@@ -87,7 +93,7 @@ func main() {
 		},
 	}
 
-	bashTool, bashWarn := tool.CreateBashTool(GetWorkspaceDir())
+	bashTool, bashWarn := tool.CreateBashTool(util.GetWorkspaceDir())
 	if bashWarn != nil {
 		log.Printf("WARNING: %v", bashWarn)
 	}
