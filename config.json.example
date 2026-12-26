@@ -1,0 +1,41 @@
+{
+    "llm_providers": {
+        "front_model": {
+            "base_url": "",
+            "model": "",
+            "api_key": "",
+            "context_window": 
+        },
+        "back_model": {
+            "base_url": "",
+            "model": "",
+            "api_key": "",
+            "context_window": 
+        },
+        "embed_model": {
+            "base_url": "",
+            "model": "",
+            "api_key": ""
+        },
+        "rerank_model": {
+            "base_url": "",
+            "model": "",
+            "api_key": ""
+        }
+    },
+    "pgvector": {
+        "host": "127.0.0.1",
+        "port": 5432,
+        "user": "postgres",
+        "password": "postgres",
+        "database": "mydb",
+        "dimension": 1024
+    },
+    "rag":{
+        "chunker_type":"paragraph",
+        "max_lines": 100,
+        "max_chars": 1000,
+        "top_k": 5,
+        "concurrency": 1
+    }
+}
