@@ -36,3 +36,7 @@ Thumbs.db
 desktop.ini
 
 config.json
+
+# local sqlite data
+babyagent.db
+babyagent.db-*

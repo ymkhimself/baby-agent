@@ -62,6 +62,30 @@ func NewContextEngine(policies []Policy, memory memory.Memory, skillManager Skil
 	}
 }
 
+// Fork 创建一个共享配置（system prompt 模板、policies、memory、skills）但消息为空的会话引擎。
+// Web 服务每次请求都会从数据库重建 history，因此不能复用同一个 Engine 的 messages。
+func (e *Engine) Fork() *Engine {
+	return &Engine{
+		systemPromptTemplate: e.systemPromptTemplate,
+		messages:             make([]messageWrap, 0),
+		policies:             e.policies,
+		contextWindow:        e.contextWindow,
+		memory:               e.memory,
+		skillManager:         e.skillManager,
+	}
+}
+
+// SeedHistory 用历史消息初始化会话上下文，并在发送给模型前应用上下文策略
+// （offload / summary / truncate），让 Web 请求也能复用上下文压缩能力。
+func (e *Engine) SeedHistory(ctx context.Context, history []types.OpenAIMessage) error {
+	e.messages = make([]messageWrap, 0, len(history))
+	for _, msg := range history {
+		e.messages = append(e.messages, messageWrap{Message: msg, Tokens: CountTokens(msg)})
+	}
+	e.recountTokens()
+	return e.applyPolicies(ctx)
+}
+
 func (e *Engine) Init(systemPrompt string, budget TokenBudget) {
 	e.systemPromptTemplate = systemPrompt
 	if budget.ContextWindow > 0 {

@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-
 	"encoding/json"
+	"fmt"
 	"log"
 
 	"github.com/openai/openai-go/v4"
@@ -14,32 +14,24 @@ import (
 	"github.com/ymkhimself/baby-agent/types"
 )
 
-type ToolConfirmConfig struct {
-	RequireConfirmTools map[string]bool
-}
-
 /**
  * agent loop的实现
  */
 type Agent struct {
-	confirmConfig    ToolConfirmConfig
-	alwaysAllowTools map[string]bool
-	model            string
-	client           openai.Client
-	nativeTools      map[string]tool.Tool
-	mcpClients       map[string]*McpClient
-	contextEngine    *ctxengine.Engine
+	model         string
+	client        openai.Client
+	nativeTools   map[string]tool.Tool
+	mcpClients    map[string]*McpClient
+	contextEngine *ctxengine.Engine
 }
 
-func NewAgent(modelConfig config.ModelConfig, systemPrompt string, confirmConfig ToolConfirmConfig, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
+func NewAgent(modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
 	a := Agent{
-		confirmConfig:    confirmConfig,
-		alwaysAllowTools: make(map[string]bool),
-		model:            modelConfig.Model,
-		client:           llm.NewLLMClient(modelConfig),
-		contextEngine:    contextEngine,
-		nativeTools:      make(map[string]tool.Tool),
-		mcpClients:       make(map[string]*McpClient),
+		model:         modelConfig.Model,
+		client:        llm.NewLLMClient(modelConfig),
+		contextEngine: contextEngine,
+		nativeTools:   make(map[string]tool.Tool),
+		mcpClients:    make(map[string]*McpClient),
 	}
 
 	a.contextEngine.Init(systemPrompt, ctxengine.TokenBudget{ContextWindow: modelConfig.ContextWindow})
@@ -52,6 +44,10 @@ func NewAgent(modelConfig config.ModelConfig, systemPrompt string, confirmConfig
 	}
 
 	return &a
+}
+
+func (agent *Agent) Model() string {
+	return agent.model
 }
 
 func (agent *Agent) buildTools() []openai.ChatCompletionToolUnionParam {
@@ -71,46 +67,50 @@ func (agent *Agent) buildTools() []openai.ChatCompletionToolUnionParam {
 	return tools
 }
 
-// 重置会话，其实就是把messages重置一下，变成系统prompt
-func (agent *Agent) ResetSession() {
-	agent.contextEngine.Reset()
+func (agent *Agent) findTool(toolName string) (tool.Tool, bool) {
+	t, ok := agent.nativeTools[toolName]
+	if ok {
+		return t, true
+	}
+	for _, mcpClient := range agent.mcpClients {
+		for _, t := range mcpClient.GetTools() {
+			if string(t.ToolName()) == toolName {
+				return t, true
+			}
+		}
+	}
+	return nil, false
 }
 
-func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan types.MessageVO, confirmCh chan types.ConfirmationAction) error {
-	agent.contextEngine.SetPolicyEventHook(func(policyName string, running bool, err error) {
-		viewCh <- types.MessageVO{
-			Type: types.MessageTypePolicy,
-			Policy: &types.PolicyVO{
-				Name:    policyName,
-				Running: running,
-				Error:   err,
-			},
-		}
-	})
+// RunStreaming 执行 agent loop，通过 eventCh 流式输出与传输层无关的 StreamEvent。
+// history 是本会话之前所有 ChatMessage.Rounds 反序列化后的消息列表，由 Web 层从数据库重建。
+func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMessage, query string, eventCh chan<- types.StreamEvent) (types.RunResult, error) {
+	// 每次请求使用独立的会话引擎：共享 system prompt / memory / skills / policies，
+	// 但消息从数据库重建的 history 开始，避免多个会话互相污染。
+	session := agent.contextEngine.Fork()
+	if err := session.SeedHistory(ctx, history); err != nil {
+		errMsg := fmt.Sprintf("prepare context: %v", err)
+		emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventError, Content: errMsg})
+		return types.RunResult{}, err
+	}
 
-	agent.contextEngine.SetMemoryEventHook(func(running bool, err error) {
-		viewCh <- types.MessageVO{
-			Type: types.MessageTypeMemory,
-			Memory: &types.MemoryVO{
-				Running: running,
-				Error:   err,
-			},
-		}
-	})
-
-	defer agent.contextEngine.SetPolicyEventHook(nil)
-	defer agent.contextEngine.SetMemoryEventHook(nil)
-	draft := agent.contextEngine.StartTurn(openai.UserMessage(query))
-
-	// 为本轮次创建新的消息链。草稿消息在 commit 前不会污染上下文。
-	messages := agent.contextEngine.BuildRequestMessages()
+	draft := session.StartTurn(openai.UserMessage(query))
+	messages := session.BuildRequestMessages()
 	messages = append(messages, draft.NewMessages...)
+
+	// roundMessages 记录本轮新增消息（user + assistant + tool），用于持久化到 ChatMessage.Rounds。
+	roundMessages := make([]types.OpenAIMessage, 0, len(draft.NewMessages))
+	roundMessages = append(roundMessages, draft.NewMessages...)
+
+	var usage openai.CompletionUsage
+	var finalResponse string
 
 	for {
 		params := openai.ChatCompletionNewParams{
-			Model:    agent.model,
-			Messages: messages,
-			Tools:    agent.buildTools(),
+			Model:         agent.model,
+			Messages:      messages,
+			Tools:         agent.buildTools(),
+			StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 		}
 
 		log.Printf("calling llm model %s...", agent.model)
@@ -124,16 +124,13 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 				delta := chunk.Choices[0].Delta
 
 				if reasoningContent := reasoningText(delta); reasoningContent != "" {
-					viewCh <- types.MessageVO{
-						Type:             types.MessageTypeReasoning,
-						ReasoningContent: &reasoningContent,
+					if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventReasoning, ReasoningContent: reasoningContent}) {
+						return types.RunResult{}, ctx.Err()
 					}
 				}
 				if delta.Content != "" {
-					content := delta.Content
-					viewCh <- types.MessageVO{
-						Type:    types.MessageTypeContent,
-						Content: &content,
+					if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventContent, Content: delta.Content}) {
+						return types.RunResult{}, ctx.Err()
 					}
 				}
 			}
@@ -142,118 +139,96 @@ func (agent *Agent) RunStreaming(ctx context.Context, query string, viewCh chan 
 		// 累积反而容易泄漏。
 		stream.Close()
 		if err := stream.Err(); err != nil {
-			errMsg := err.Error()
-			viewCh <- types.MessageVO{
-				Type:    types.MessageTypeError,
-				Content: &errMsg,
+			if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventError, Content: err.Error()}) {
+				return types.RunResult{}, ctx.Err()
 			}
-			return err
+			return types.RunResult{}, err
 		}
 		if len(acc.Choices) == 0 {
-			log.Printf("no choices returned, resp: %v", acc)
-			return nil
+			break
 		}
+
+		usage = acc.Usage
 		message := acc.Choices[0].Message
 		// 拼接assistant message 到整体消息链中
 		assistantMsg := message.ToParam()
 		messages = append(messages, assistantMsg)
-
 		draft.NewMessages = append(draft.NewMessages, assistantMsg)
+		roundMessages = append(roundMessages, assistantMsg)
 
 		if len(message.ToolCalls) == 0 {
+			finalResponse = message.Content
 			break
 		}
 
 		for _, toolCall := range message.ToolCalls {
-			viewCh <- types.MessageVO{
-				Type: types.MessageTypeToolCall,
-				ToolCall: &types.ToolCallVO{
-					Name:      toolCall.Function.Name,
-					Arguments: toolCall.Function.Arguments,
-				},
+			if !emitEvent(ctx, eventCh, types.StreamEvent{
+				Event:         types.EventToolCall,
+				ToolCall:      toolCall.Function.Name,
+				ToolArguments: toolCall.Function.Arguments,
+			}) {
+				return types.RunResult{}, ctx.Err()
 			}
+
+			toolResult := ""
 			t, ok := agent.findTool(toolCall.Function.Name)
 			if !ok {
-				content := "tool not found"
-				viewCh <- types.MessageVO{
-					Type:    types.MessageTypeError,
-					Content: &content,
+				toolResult = fmt.Sprintf("tool not found: %s", toolCall.Function.Name)
+				log.Printf("tool not found: %s", toolCall.Function.Name)
+			} else {
+				result, execErr := t.Execute(ctx, toolCall.Function.Arguments)
+				if execErr != nil {
+					// tool 执行失败也作为 tool result 回给模型，由模型决定下一步。
+					toolResult = execErr.Error()
+				} else {
+					toolResult = result
 				}
-				toolMsg := openai.ToolMessage("tool not found", toolCall.ID)
-				messages = append(messages, toolMsg)
-				draft.NewMessages = append(draft.NewMessages, toolMsg)
-				continue
+				log.Printf("tool call %s, arguments %s, error: %v", toolCall.Function.Name, toolCall.Function.Arguments, execErr)
 			}
 
-			toolName := t.ToolName()
-			needConfirm := agent.confirmConfig.RequireConfirmTools[toolName] && !agent.alwaysAllowTools[toolName]
-			if needConfirm {
-				confirmReq := types.ToolConfirmationVO{
-					ToolName:  toolCall.Function.Name,
-					Arguments: toolCall.Function.Arguments,
-				}
-				viewCh <- types.MessageVO{
-					Type:                    types.MessageTypeToolConfirm,
-					ToolConfirmationRequest: &confirmReq,
-				}
-				select {
-				case <-ctx.Done():
-					return nil
-				case action := <-confirmCh:
-					switch action {
-					case types.ConfirmReject:
-						toolMsg := openai.ToolMessage("user rejected tool call", toolCall.ID)
-						messages = append(messages, toolMsg)
-						draft.NewMessages = append(draft.NewMessages, toolMsg)
-						continue
-					case types.ConfirmAlwaysAllow:
-						agent.alwaysAllowTools[toolName] = true
-					case types.ConfirmAllow:
-						// do nothing
-					}
-				}
+			if !emitEvent(ctx, eventCh, types.StreamEvent{
+				Event:      types.EventToolResult,
+				ToolCall:   toolCall.Function.Name,
+				ToolResult: toolResult,
+			}) {
+				return types.RunResult{}, ctx.Err()
 			}
 
-			toolResult, err := t.Execute(ctx, toolCall.Function.Arguments)
-			if err != nil {
-				toolResult = err.Error()
-				viewCh <- types.MessageVO{
-					Type:    types.MessageTypeError,
-					Content: &toolResult,
-				}
-			}
-			log.Printf("tool call %s, arguments %s, error: %v", toolCall.Function.Name, toolCall.Function.Arguments, err)
 			// 返回 tool message 到整体消息链中
 			toolMsg := openai.ToolMessage(toolResult, toolCall.ID)
 			messages = append(messages, toolMsg)
 			draft.NewMessages = append(draft.NewMessages, toolMsg)
+			roundMessages = append(roundMessages, toolMsg)
 		}
-		// 每次循环后检查 context 是否被取消（用户按 ESC）
+
+		// 每次循环后检查 context 是否被取消（例如浏览器断开了 SSE 连接）
 		select {
 		case <-ctx.Done():
-			// 用户按 ESC，保存消息但不执行 policies/memory
-			_ = agent.contextEngine.CommitTurn(ctx, draft, true)
-			return nil
+			return types.RunResult{}, ctx.Err()
 		default:
 		}
 	}
-	err := agent.contextEngine.CommitTurn(ctx, draft, false)
-	return err
+
+	// 提交本轮消息：应用上下文策略并更新记忆。失败只记日志，不影响已经流式输出的回答持久化。
+	if err := session.CommitTurn(ctx, draft, false); err != nil {
+		log.Printf("commit turn: %v", err)
+	}
+
+	return types.RunResult{
+		Response: finalResponse,
+		Rounds:   roundMessages,
+		Usage:    usage,
+	}, nil
 }
 
-func (a *Agent) findTool(toolName string) (tool.Tool, bool) {
-	t, ok := a.nativeTools[toolName]
-	if ok {
-		return t, true
+// emitEvent 在发送事件时同时监听 ctx；客户端断开后不会让 agent 协程阻塞在满 channel 上。
+func emitEvent(ctx context.Context, ch chan<- types.StreamEvent, e types.StreamEvent) bool {
+	select {
+	case ch <- e:
+		return true
+	case <-ctx.Done():
+		return false
 	}
-	for _, mcpClient := range a.mcpClients {
-		for _, t := range mcpClient.GetTools() {
-			if string(t.ToolName()) == toolName {
-				return t, true
-			}
-		}
-	}
-	return nil, false
 }
 
 // reasoningText 从流式 delta 中提取思考内容。
