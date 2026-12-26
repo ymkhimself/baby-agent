@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -72,13 +73,14 @@ func main() {
 	}
 	contextEngine := ctxengine.NewContextEngine(policies, multiLevelMemory, skillManager)
 
-	bashTool, bashWarn := tool.CreateBashTool(util.GetWorkspaceDir())
-	if bashWarn != nil {
-		log.Printf("WARNING: %v", bashWarn)
+	shellTool, shellWarn := tool.CreateShellTool(util.GetWorkspaceDir())
+	if shellWarn != nil {
+		log.Printf("WARNING: %v", shellWarn)
 	}
 
-	agent := NewAgent(appConf.LLMProviders.FrontModel, CodingAgentSystemPrompt, []tool.Tool{
-		bashTool,
+	systemPrompt := strings.ReplaceAll(CodingAgentSystemPrompt, "{shell}", shellTool.ShellDescription())
+	agent := NewAgent(appConf.LLMProviders.FrontModel, systemPrompt, []tool.Tool{
+		shellTool,
 		tool.NewLoadStorageTool(store),
 		&tool.LoadSkill{},
 	}, mcpClients, contextEngine)

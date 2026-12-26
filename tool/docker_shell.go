@@ -38,7 +38,7 @@ func generateContainerName(workspaceDir string) string {
 	return fmt.Sprintf("%s-%s-%x", DefaultSandboxContainer, projectName, sum[:4])
 }
 
-type DockerBashTool struct {
+type DockerShellTool struct {
 	containerName string
 	image         string
 	workspaceDir  string
@@ -47,27 +47,31 @@ type DockerBashTool struct {
 	started bool
 }
 
-func NewDockerBashTool(containerName, workspaceDir string) *DockerBashTool {
+func NewDockerShellTool(containerName, workspaceDir string) *DockerShellTool {
 	if containerName == "" {
 		containerName = generateContainerName(workspaceDir)
 	}
-	return &DockerBashTool{
+	return &DockerShellTool{
 		containerName: containerName,
 		image:         DefaultSandboxImage,
 		workspaceDir:  workspaceDir,
 	}
 }
 
-func (t *DockerBashTool) Info() openai.ChatCompletionToolUnionParam {
+func (t *DockerShellTool) ShellDescription() string {
+	return "Commands run in Alpine Linux sh inside Docker. Use POSIX sh syntax and Linux paths. The host workspace is mounted read-write at /workspace."
+}
+
+func (t *DockerShellTool) Info() openai.ChatCompletionToolUnionParam {
 	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        string(AgentToolBash),
-		Description: openai.String("execute bash command in a docker sandbox container"),
+		Name:        string(AgentToolShell),
+		Description: openai.String(t.ShellDescription()),
 		Parameters: openai.FunctionParameters{
 			"type": "object",
 			"properties": map[string]any{
 				"command": map[string]any{
 					"type":        "string",
-					"description": "the bash command to execute in the sandbox",
+					"description": "The sh command to execute in the sandbox",
 				},
 			},
 			"required": []string{"command"},
@@ -75,12 +79,12 @@ func (t *DockerBashTool) Info() openai.ChatCompletionToolUnionParam {
 	})
 }
 
-func (t *DockerBashTool) ToolName() string {
-	return "bash"
+func (t *DockerShellTool) ToolName() string {
+	return AgentToolShell
 }
 
-func (t *DockerBashTool) Execute(ctx context.Context, argumentsInJSON string) (string, error) {
-	p := BashToolParam{}
+func (t *DockerShellTool) Execute(ctx context.Context, argumentsInJSON string) (string, error) {
+	p := ShellToolParam{}
 	err := json.Unmarshal([]byte(argumentsInJSON), &p)
 	if err != nil {
 		return "", err
@@ -97,7 +101,7 @@ func (t *DockerBashTool) Execute(ctx context.Context, argumentsInJSON string) (s
 	return string(output), nil
 }
 
-func (t *DockerBashTool) ensureStarted(ctx context.Context) error {
+func (t *DockerShellTool) ensureStarted(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.started {
@@ -109,7 +113,7 @@ func (t *DockerBashTool) ensureStarted(ctx context.Context) error {
 	t.started = true
 	return nil
 }
-func (t *DockerBashTool) ensureSandboxContainer(ctx context.Context) error {
+func (t *DockerShellTool) ensureSandboxContainer(ctx context.Context) error {
 	startCmd := exec.CommandContext(ctx, "docker", "start", t.containerName)
 	if startCmd.Run() == nil {
 		return nil

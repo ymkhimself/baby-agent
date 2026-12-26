@@ -133,7 +133,7 @@ baby-agent/
 
 | 工具 | 说明 | 安全等级 |
 |------|------|----------|
-| `bash` | 执行 shell 命令 | 🔴 危险 |
+| `shell` | 优先在 Docker 中执行 sh，回退到本机时 Windows 使用 PowerShell 7，其他系统使用 sh | 🔴 危险 |
 | `read` | 读取文件内容 | 🟢 安全 |
 | `write` | 创建/覆盖文件 | 🟡 谨慎 |
 | `edit` | 精确替换文件片段 | 🟡 谨慎 |
@@ -150,7 +150,7 @@ baby-agent/
 
 ### 工具安全提示
 
-- **`bash` 工具无沙盒隔离**：直接在宿主机上以当前用户权限执行命令
+- **`shell` 回退到本机时无沙盒隔离**：直接在宿主机上以当前用户权限执行命令
 - **仅建议在本地开发环境使用**
 - **生产环境应替换为 Docker / 远程执行方案**
 
@@ -263,13 +263,13 @@ func (t *MyTool) Execute(ctx context.Context, argumentsInJSON string) (string, e
 2. 在 `main.go` 中注册工具：
 
 ```go
-agent := NewAgent(modelConfig, CodingAgentSystemPrompt, []tool.Tool{
-    tool.NewBashTool(),
+agent := NewAgent(modelConfig, systemPrompt, []tool.Tool{
+    shellTool,
     tool.NewReadTool(),
     tool.NewWriteTool(),
     tool.NewEditTool(),
     &MyTool{}, // 添加新工具
-}, mcpClients)
+}, mcpClients, contextEngine)
 ```
 
 ### 添加 MCP 服务器
@@ -312,7 +312,7 @@ agent := NewAgent(modelConfig, CodingAgentSystemPrompt, []tool.Tool{
 
 ### 安全限制
 
-- **`bash` 无沙盒隔离**：直接在宿主机执行，仅适合本地开发
+- **`shell` 本机模式无沙盒隔离**：直接在宿主机执行，仅适合本地开发
 - **无人工确认**：危险工具调用直接执行，没有交互式确认
 - **无权限控制**：所有工具以当前用户权限运行
 

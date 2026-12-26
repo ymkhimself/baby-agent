@@ -10,7 +10,7 @@ const (
 	AgentToolRead  string = "read"
 	AgentToolWrite string = "write"
 	AgentToolEdit  string = "edit"
-	AgentToolBash  string = "bash"
+	AgentToolShell string = "shell"
 
 	AgentToolLoadStorage    string = "load_storage"
 	AgentToolSemanticSearch string = "semantic_search"

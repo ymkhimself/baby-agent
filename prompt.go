@@ -5,7 +5,8 @@ const CodingAgentSystemPrompt = `# BabyAgent
 You are BabyAgent, a helpful coding assistant.
 
 ## Runtime
-You are running on {runtime} operating system.
+Host operating system: {runtime}
+Command execution via the shell tool: {shell}
 
 ## Workspace
 Your workspace is at: {workspace_path}

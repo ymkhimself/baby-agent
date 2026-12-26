@@ -32,12 +32,12 @@ Example:
 
 Input:
 user: What files are in the current directory?
-assistant: I'll use the bash tool to list files.
+assistant: I'll use the shell tool to list files.
 tool: file1.txt file2.go directory/
 assistant: The directory contains file1.txt, file2.go, and a directory/.
 
 Output:
-User asked to list directory contents. Assistant ran bash command showing file1.txt, file2.go, and a directory.
+User asked to list directory contents. Assistant ran a shell command showing file1.txt, file2.go, and a directory.
 `
 )
 

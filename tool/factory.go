@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func checkDockerAvaliable() bool {
+func checkDockerAvailable() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "ps")
@@ -15,12 +15,17 @@ func checkDockerAvaliable() bool {
 	return err == nil
 }
 
-func CreateBashTool(workspaceDir string) (Tool, error) {
-	if !checkDockerAvaliable() {
-		return NewBashTool(), errors.New("docker unavailable; falling back to host bash (no sandbox isolation)")
+type ShellTool interface {
+	Tool
+	ShellDescription() string
+}
+
+func CreateShellTool(workspaceDir string) (ShellTool, error) {
+	if !checkDockerAvailable() {
+		return NewLocalShellTool(), errors.New("docker unavailable; falling back to host shell (no sandbox isolation)")
 	}
 	if workspaceDir == "" {
-		return NewBashTool(), errors.New("workspace dir is empty; falling back to host bash (no sandbox isolation)")
+		return NewLocalShellTool(), errors.New("workspace dir is empty; falling back to host shell (no sandbox isolation)")
 	}
-	return NewDockerBashTool("", workspaceDir), nil
+	return NewDockerShellTool("", workspaceDir), nil
 }
