@@ -1,37 +1,53 @@
-package main
+package agent
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/openai/openai-go/v4"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/ymkhimself/baby-agent/config"
 	ctxengine "github.com/ymkhimself/baby-agent/context"
 	"github.com/ymkhimself/baby-agent/llm"
+	"github.com/ymkhimself/baby-agent/observe"
 	"github.com/ymkhimself/baby-agent/tool"
 	"github.com/ymkhimself/baby-agent/types"
 )
 
-/**
- * agent loop的实现
- */
+// ToolProvider 提供运行时发现的工具，例如 MCP 客户端。
+type ToolProvider interface {
+	Name() string
+	GetTools() []tool.Tool
+}
+
+// Agent 负责协调模型、上下文和工具调用。
 type Agent struct {
+	metrics       *observe.Metrics
 	model         string
 	client        openai.Client
 	nativeTools   map[string]tool.Tool
-	mcpClients    map[string]*McpClient
+	providers     map[string]ToolProvider
 	contextEngine *ctxengine.Engine
 }
 
-func NewAgent(modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, mcpClients []*McpClient, contextEngine *ctxengine.Engine) *Agent {
+func New(modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, providers []ToolProvider, contextEngine *ctxengine.Engine, metrics *observe.Metrics) *Agent {
+	return NewWithClient(llm.NewLLMClient(modelConfig), modelConfig, systemPrompt, tools, providers, contextEngine, metrics)
+}
+
+// NewWithClient 允许调用方提供已配置好传输层的模型客户端。
+func NewWithClient(client openai.Client, modelConfig config.ModelConfig, systemPrompt string, tools []tool.Tool, providers []ToolProvider, contextEngine *ctxengine.Engine, metrics *observe.Metrics) *Agent {
 	a := Agent{
+		metrics:       metrics,
 		model:         modelConfig.Model,
-		client:        llm.NewLLMClient(modelConfig),
+		client:        client,
 		contextEngine: contextEngine,
 		nativeTools:   make(map[string]tool.Tool),
-		mcpClients:    make(map[string]*McpClient),
+		providers:     make(map[string]ToolProvider),
 	}
 
 	a.contextEngine.Init(systemPrompt, ctxengine.TokenBudget{ContextWindow: modelConfig.ContextWindow})
@@ -39,8 +55,8 @@ func NewAgent(modelConfig config.ModelConfig, systemPrompt string, tools []tool.
 	for _, t := range tools {
 		a.nativeTools[t.ToolName()] = t
 	}
-	for _, mcpClient := range mcpClients {
-		a.mcpClients[mcpClient.Name()] = mcpClient
+	for _, provider := range providers {
+		a.providers[provider.Name()] = provider
 	}
 
 	return &a
@@ -57,9 +73,9 @@ func (agent *Agent) buildTools() []openai.ChatCompletionToolUnionParam {
 	for _, tool := range agent.nativeTools {
 		tools = append(tools, tool.Info())
 	}
-	// 再注册mcpClients
-	for _, mcpClient := range agent.mcpClients {
-		for _, t := range mcpClient.GetTools() {
+	// 再注册外部工具
+	for _, provider := range agent.providers {
+		for _, t := range provider.GetTools() {
 			tools = append(tools, t.Info())
 		}
 	}
@@ -72,8 +88,8 @@ func (agent *Agent) findTool(toolName string) (tool.Tool, bool) {
 	if ok {
 		return t, true
 	}
-	for _, mcpClient := range agent.mcpClients {
-		for _, t := range mcpClient.GetTools() {
+	for _, provider := range agent.providers {
+		for _, t := range provider.GetTools() {
 			if string(t.ToolName()) == toolName {
 				return t, true
 			}
@@ -84,7 +100,7 @@ func (agent *Agent) findTool(toolName string) (tool.Tool, bool) {
 
 // RunStreaming 执行 agent loop，通过 eventCh 流式输出与传输层无关的 StreamEvent。
 // history 是本会话之前所有 ChatMessage.Rounds 反序列化后的消息列表，由 Web 层从数据库重建。
-func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMessage, query string, eventCh chan<- types.StreamEvent) (types.RunResult, error) {
+func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMessage, query string, eventCh chan<- types.StreamEvent, tr *observe.AgentTrace) (types.RunResult, error) {
 	// 每次请求使用独立的会话引擎：共享 system prompt / memory / skills / policies，
 	// 但消息从数据库重建的 history 开始，避免多个会话互相污染。
 	session := agent.contextEngine.Fork()
@@ -105,7 +121,7 @@ func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMess
 	var usage openai.CompletionUsage
 	var finalResponse string
 
-	for {
+	for loop := 1; ; loop++ {
 		params := openai.ChatCompletionNewParams{
 			Model:         agent.model,
 			Messages:      messages,
@@ -115,33 +131,8 @@ func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMess
 
 		log.Printf("calling llm model %s...", agent.model)
 
-		stream := agent.client.Chat.Completions.NewStreaming(ctx, params)
-		acc := openai.ChatCompletionAccumulator{}
-		for stream.Next() {
-			chunk := stream.Current()
-			acc.AddChunk(chunk)
-			if len(chunk.Choices) > 0 {
-				delta := chunk.Choices[0].Delta
-
-				if reasoningContent := reasoningText(delta); reasoningContent != "" {
-					if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventReasoning, ReasoningContent: reasoningContent}) {
-						return types.RunResult{}, ctx.Err()
-					}
-				}
-				if delta.Content != "" {
-					if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventContent, Content: delta.Content}) {
-						return types.RunResult{}, ctx.Err()
-					}
-				}
-			}
-		}
-		// 显式关闭流以释放底层HTTP连接，不用defer：stream在agent主循环里面每轮重建stream,defer会等到函数返回再执行
-		// 累积反而容易泄漏。
-		stream.Close()
-		if err := stream.Err(); err != nil {
-			if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventError, Content: err.Error()}) {
-				return types.RunResult{}, ctx.Err()
-			}
+		acc, err := agent.streamLLM(ctx, params, loop, eventCh, tr)
+		if err != nil {
 			return types.RunResult{}, err
 		}
 		if len(acc.Choices) == 0 {
@@ -170,22 +161,7 @@ func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMess
 				return types.RunResult{}, ctx.Err()
 			}
 
-			toolResult := ""
-			t, ok := agent.findTool(toolCall.Function.Name)
-			if !ok {
-				toolResult = fmt.Sprintf("tool not found: %s", toolCall.Function.Name)
-				log.Printf("tool not found: %s", toolCall.Function.Name)
-			} else {
-				result, execErr := t.Execute(ctx, toolCall.Function.Arguments)
-				if execErr != nil {
-					// tool 执行失败也作为 tool result 回给模型，由模型决定下一步。
-					toolResult = execErr.Error()
-				} else {
-					toolResult = result
-				}
-				log.Printf("tool call %s, arguments %s, error: %v", toolCall.Function.Name, toolCall.Function.Arguments, execErr)
-			}
-
+			toolResult := agent.executeTool(ctx, toolCall.Function.Name, toolCall.Function.Arguments, tr)
 			if !emitEvent(ctx, eventCh, types.StreamEvent{
 				Event:      types.EventToolResult,
 				ToolCall:   toolCall.Function.Name,
@@ -248,4 +224,89 @@ func reasoningText(delta openai.ChatCompletionChunkChoiceDelta) string {
 		}
 	}
 	return ""
+}
+
+func (agent *Agent) streamLLM(ctx context.Context, params openai.ChatCompletionNewParams, loop int, eventCh chan<- types.StreamEvent, tr *observe.AgentTrace) (acc openai.ChatCompletionAccumulator, err error) {
+	ctx, span := observe.StartLLMSpan(ctx, agent.model, loop)
+	started := time.Now()
+	var first time.Duration
+	defer func() {
+		duration := time.Since(started)
+		usage := acc.Usage
+		calls := 0
+		if len(acc.Choices) > 0 {
+			calls = len(acc.Choices[0].Message.ToolCalls)
+		}
+		span.SetAttributes(attribute.Int64("gen_ai.usage.input_tokens", usage.PromptTokens), attribute.Int64("gen_ai.usage.output_tokens", usage.CompletionTokens), attribute.Int64("agent.first_token_ms", first.Milliseconds()))
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "LLM call failed")
+		}
+		span.End()
+		tr.LLM(duration, usage.PromptTokens, usage.CompletionTokens, first, calls)
+		if agent.metrics != nil {
+			agent.metrics.ObserveLLM(agent.model, first, duration-first, usage.PromptTokens, usage.CompletionTokens)
+		}
+	}()
+	stream := agent.client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
+	for stream.Next() {
+		chunk := stream.Current()
+		acc.AddChunk(chunk)
+		if len(chunk.Choices) > 0 {
+			delta := chunk.Choices[0].Delta
+			reasoningContent := reasoningText(delta)
+			if first == 0 && (delta.Content != "" || reasoningContent != "" || len(delta.ToolCalls) > 0) {
+				first = time.Since(started)
+			}
+
+			if reasoningContent != "" {
+				if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventReasoning, ReasoningContent: reasoningContent}) {
+					return acc, ctx.Err()
+				}
+			}
+			if delta.Content != "" {
+				if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventContent, Content: delta.Content}) {
+					return acc, ctx.Err()
+				}
+			}
+		}
+	}
+
+	if err := stream.Err(); err != nil {
+		if !emitEvent(ctx, eventCh, types.StreamEvent{Event: types.EventError, Content: err.Error()}) {
+			return acc, ctx.Err()
+		}
+		return acc, err
+	}
+	return acc, nil
+}
+
+func (agent *Agent) executeTool(ctx context.Context, name, args string, tr *observe.AgentTrace) string {
+	ctx, span := observe.StartToolSpan(ctx, name)
+	started := time.Now()
+	var result string
+	var err error
+	label := name
+	if t, ok := agent.findTool(name); ok {
+		result, err = t.Execute(ctx, args)
+	} else {
+		label = "unknown"
+		err = fmt.Errorf("tool not found: %s", name)
+	}
+	duration := time.Since(started)
+	status := "ok"
+	if err != nil {
+		status = "error"
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "tool execution failed")
+		result = err.Error()
+	}
+	span.End()
+	tr.Tool(name, duration, err)
+	if agent.metrics != nil {
+		agent.metrics.ToolCalls.WithLabelValues(label, status).Inc()
+		agent.metrics.ToolDuration.WithLabelValues(label, status).Observe(duration.Seconds())
+	}
+	return result
 }

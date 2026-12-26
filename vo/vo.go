@@ -59,6 +59,7 @@ type ToolCallVO struct {
 
 // ChatMessageVO GET /conversation/{id}/message 列表项
 type ChatMessageVO struct {
+	TraceID         string           `json:"trace_id,omitempty"`
 	MessageID       string           `json:"message_id"`
 	ConversationID  string           `json:"conversation_id"`
 	ParentMessageID string           `json:"parent_message_id"`
@@ -67,4 +68,16 @@ type ChatMessageVO struct {
 	Model           string           `json:"model"`
 	CreatedAt       int64            `json:"created_at"`
 	Rounds          []RoundMessageVO `json:"rounds,omitempty"`
+}
+
+// TraceVO GET /trace/{id} 返回的语义执行轨迹
+type TraceVO struct {
+	TraceID        string `json:"trace_id"`
+	ConversationID string `json:"conversation_id"`
+	MessageID      string `json:"message_id"`
+	Status         string `json:"status"`
+	StartTime      int64  `json:"start_time"`
+	EndTime        int64  `json:"end_time"`
+	Summary        any    `json:"summary"`
+	Events         any    `json:"events,omitempty"`
 }

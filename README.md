@@ -83,16 +83,18 @@ OPENAI_MODEL=deepseek-chat
 
 ### 运行
 
-#### 交互模式
+#### 启动 Web 服务
 
 ```bash
-go run ./main.go
+go run .
 ```
 
-#### 单次查询模式
+#### 独立运行 RAG 索引和语义搜索
+
+配置好 Embedding 和 pgvector 后，指定要索引的目录。该命令会将文件内容发送给配置的嵌入服务并更新索引。
 
 ```bash
-go run ./main.go -q "请读取 README.md 并总结项目目标"
+go run ./cmd/rag -root ./agent -query "工具是如何调用的？"
 ```
 
 #### 测试
@@ -103,19 +105,39 @@ go test ./...
 
 ---
 
+## 本地指标和执行轨迹
+
+运行 `go run .`，发送一条消息后，在 SSE 或消息列表中找到 `trace_id`。本地查询无需部署 Jaeger 或 Prometheus Server。
+
+```powershell
+Invoke-RestMethod http://localhost:8080/metrics
+$traceId = '替换成消息的 trace_id'
+Invoke-RestMethod "http://localhost:8080/api/trace/$traceId" | ConvertTo-Json -Depth 10
+```
+
+SQLite 的 `agent_traces` 表保存问题原文、每次模型和工具调用的事件及汇总，删除会话时一并清理。接口返回的起止时间为 Unix 毫秒，事件和汇总中的 Go Duration 为纳秒。指标保存在进程内，重启后重新累计。当前接口未做身份验证，请限制在可信网络内使用。
+
+要查看 Span 树，先启动支持 OTLP/HTTP 的 Jaeger 或 Tempo，再在启动 Agent 前设置 `$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4318"`。按服务名 `baby-agent` 或同一个 `trace_id` 查询。未配置时不会导出或保存原始 Span。
+
+追踪模块参考了 study-baby-agent 的 ch11，相关许可见 [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
+
 ## 📁 项目结构
 
 ```
 baby-agent/
 ├── main.go              # 程序入口
-├── agent.go             # Agent 核心逻辑实现
-├── mcp.go               # MCP 客户端实现
-├── tui.go               # TUI 界面实现
-├── config.go            # 配置管理
-├── prompt.go            # 系统提示词
-├── util.go              # 工具函数
-├── vo.go                # 数据结构定义
-├── client.go            # LLM 客户端封装
+├── agent/               # Agent 循环、系统提示词和工具提供者接口
+├── cmd/rag/             # 独立索引与检索命令
+├── mcp/                 # MCP 客户端和工具适配
+├── rag/                 # 嵌入、检索与重排
+├── index/               # 工作区索引
+├── server/              # HTTP、SSE 和会话持久化
+├── observe/             # 追踪和指标
+├── frontend/            # Web 界面
+├── context/             # 对话上下文
+├── memory/              # 记忆管理
+├── config/              # 配置管理
+├── llm/                 # LLM 客户端封装
 ├── .env                 # 环境变量配置
 ├── mcp-server.json      # MCP 服务器配置
 ├── go.mod               # Go 模块定义
@@ -263,13 +285,13 @@ func (t *MyTool) Execute(ctx context.Context, argumentsInJSON string) (string, e
 2. 在 `main.go` 中注册工具：
 
 ```go
-agent := NewAgent(modelConfig, systemPrompt, []tool.Tool{
+runner := agent.New(modelConfig, systemPrompt, []tool.Tool{
     shellTool,
     tool.NewReadTool(),
     tool.NewWriteTool(),
     tool.NewEditTool(),
     &MyTool{}, // 添加新工具
-}, mcpClients, contextEngine)
+}, providers, contextEngine, metrics)
 ```
 
 ### 添加 MCP 服务器

@@ -8,25 +8,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 
+	"github.com/ymkhimself/baby-agent/agent"
+	"github.com/ymkhimself/baby-agent/observe"
 	"github.com/ymkhimself/baby-agent/types"
 	"github.com/ymkhimself/baby-agent/vo"
 )
 
-// Agent 是 server 依赖的 Agent 能力面，避免 server 依赖具体实现（main 包）。
-type Agent interface {
-	RunStreaming(ctx context.Context, history []types.OpenAIMessage, query string, eventCh chan<- types.StreamEvent) (types.RunResult, error)
-	Model() string
-}
-
 type Server struct {
 	db    *gorm.DB
-	agent Agent
+	agent *agent.Agent
 }
 
-func NewServer(db *gorm.DB, agent Agent) *Server {
-	return &Server{db: db, agent: agent}
+func NewServer(db *gorm.DB, a *agent.Agent) *Server {
+	return &Server{db: db, agent: a}
 }
 
 func (s *Server) CreateConversation(req vo.CreateConversationReq) (vo.ConversationVO, error) {
@@ -91,6 +88,9 @@ func (s *Server) RenameConversation(conversationID string, title string) (vo.Con
 
 func (s *Server) DeleteConversation(conversationID string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("conversation_id = ?", conversationID).Delete(&AgentTrace{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("conversation_id = ?", conversationID).
 			Delete(&ChatMessage{}).Error; err != nil {
 			return err
@@ -108,10 +108,19 @@ func (s *Server) ListMessages(conversationID string) ([]vo.ChatMessageVO, error)
 		return nil, err
 	}
 
+	var traces []AgentTrace
+	if err := s.db.Select("trace_id", "message_id").Where("conversation_id = ?", conversationID).Find(&traces).Error; err != nil {
+		return nil, err
+	}
+	ids := make(map[string]string, len(traces))
+	for _, tr := range traces {
+		ids[tr.MessageID] = tr.TraceID
+	}
 	result := make([]vo.ChatMessageVO, 0, len(msgs))
 	for _, msg := range msgs {
 		result = append(result, vo.ChatMessageVO{
 			MessageID:       msg.MessageID,
+			TraceID:         ids[msg.MessageID],
 			ConversationID:  msg.ConversationID,
 			ParentMessageID: msg.ParentMessageID,
 			Query:           msg.Query,
@@ -142,6 +151,9 @@ func (s *Server) CreateMessage(ctx context.Context, conversationID string, req v
 
 	msgID := uuid.New().String()
 	createdAt := time.Now().Unix()
+	ctx, span := observe.StartAgentSpan(ctx, conversationID, msgID)
+	defer span.End()
+	tr := observe.NewAgentTrace(span.SpanContext().TraceID().String(), conversationID, msgID, req.Query)
 
 	eventCh := make(chan types.StreamEvent, 64)
 	// The pump is the only goroutine that writes to voCh. CreateMessage waits
@@ -152,16 +164,24 @@ func (s *Server) CreateMessage(ctx context.Context, conversationID string, req v
 		defer close(pumpDone)
 		for e := range eventCh {
 			select {
-			case voCh <- toSSEMessage(msgID, e):
+			case voCh <- toSSEMessage(msgID, tr.TraceID, e):
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
 
-	result, runErr := s.agent.RunStreaming(ctx, history, req.Query, eventCh)
+	result, runErr := s.agent.RunStreaming(ctx, history, req.Query, eventCh, tr)
 	close(eventCh)
 	<-pumpDone
+	status := "ok"
+	if runErr != nil {
+		status = "error"
+		span.RecordError(runErr)
+		span.SetStatus(codes.Error, "agent request failed")
+	}
+	tr.End(status)
+	s.saveTrace(tr)
 
 	if runErr != nil {
 		// The agent already emitted an EventError before returning; logging here
@@ -196,8 +216,8 @@ func (s *Server) CreateMessage(ctx context.Context, conversationID string, req v
 	return nil
 }
 
-func toSSEMessage(msgID string, e types.StreamEvent) vo.SSEMessageVO {
-	msg := vo.SSEMessageVO{MessageID: msgID, Event: e.Event}
+func toSSEMessage(msgID, traceID string, e types.StreamEvent) vo.SSEMessageVO {
+	msg := vo.SSEMessageVO{MessageID: msgID, TraceID: traceID, Event: e.Event}
 	switch e.Event {
 	case types.EventReasoning:
 		msg.ReasoningContent = &e.ReasoningContent
@@ -259,4 +279,56 @@ func parseRounds(roundsJSON string) []vo.RoundMessageVO {
 		}
 	}
 	return result
+}
+
+// saveTrace 把语义轨迹写入 SQLite。trace 失败不应影响对话本身，因此只记日志。
+func (s *Server) saveTrace(trace *observe.AgentTrace) {
+	summary, err := json.Marshal(trace.Summary)
+	if err != nil {
+		log.Printf("marshal trace summary: %v", err)
+		return
+	}
+	events, err := json.Marshal(trace.Events)
+	if err != nil {
+		log.Printf("marshal trace events: %v", err)
+		return
+	}
+	if err := s.db.Create(&AgentTrace{
+		TraceID:        trace.TraceID,
+		ConversationID: trace.ConversationID,
+		MessageID:      trace.MessageID,
+		Query:          trace.Query,
+		Status:         trace.Status,
+		StartTime:      trace.StartTime.UnixMilli(),
+		EndTime:        trace.EndTime.UnixMilli(),
+		Summary:        string(summary),
+		Events:         string(events),
+	}).Error; err != nil {
+		log.Printf("save agent trace: %v", err)
+	}
+}
+
+func (s *Server) GetTrace(id string) (vo.TraceVO, error) {
+	var trace AgentTrace
+	if err := s.db.First(&trace, "trace_id = ?", id).Error; err != nil {
+		return vo.TraceVO{}, err
+	}
+
+	var summary, events any
+	if err := json.Unmarshal([]byte(trace.Summary), &summary); err != nil {
+		return vo.TraceVO{}, err
+	}
+	if err := json.Unmarshal([]byte(trace.Events), &events); err != nil {
+		return vo.TraceVO{}, err
+	}
+	return vo.TraceVO{
+		TraceID:        trace.TraceID,
+		ConversationID: trace.ConversationID,
+		MessageID:      trace.MessageID,
+		Status:         trace.Status,
+		StartTime:      trace.StartTime,
+		EndTime:        trace.EndTime,
+		Summary:        summary,
+		Events:         events,
+	}, nil
 }

@@ -2,17 +2,26 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ymkhimself/baby-agent/agent"
 	"github.com/ymkhimself/baby-agent/config"
 	ctxengine "github.com/ymkhimself/baby-agent/context"
+	"github.com/ymkhimself/baby-agent/mcp"
 	"github.com/ymkhimself/baby-agent/memory"
+	"github.com/ymkhimself/baby-agent/observe"
 	"github.com/ymkhimself/baby-agent/server"
 	"github.com/ymkhimself/baby-agent/skill"
 	"github.com/ymkhimself/baby-agent/storage"
@@ -29,26 +38,22 @@ func main() {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	mcpServerMap, err := LoadMcpServerConfig("mcp-server.json")
+	mcpServerMap, err := mcp.LoadServerConfig("mcp-server.json")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load mcp-server.json: %v\n", err)
 	}
-	mcpClients := make([]*McpClient, 0)
+	providers := make([]agent.ToolProvider, 0, len(mcpServerMap))
 	for name, serverConfig := range mcpServerMap {
-		client := NewMcpToolProvider(name, serverConfig)
+		client := mcp.NewClient(name, serverConfig)
 		if err := client.RefreshTools(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "start MCP server %s: %v\n", name, err)
 			_ = client.Close()
 			continue
 		}
-		mcpClients = append(mcpClients, client)
+		defer client.Close()
+		providers = append(providers, client)
 	}
 	cancel()
-	defer func() {
-		for _, client := range mcpClients {
-			_ = client.Close()
-		}
-	}()
 
 	// 创建上下文引擎和 policy
 	store := storage.NewMemoryStorage()
@@ -78,12 +83,24 @@ func main() {
 		log.Printf("WARNING: %v", shellWarn)
 	}
 
-	systemPrompt := strings.ReplaceAll(CodingAgentSystemPrompt, "{shell}", shellTool.ShellDescription())
-	agent := NewAgent(appConf.LLMProviders.FrontModel, systemPrompt, []tool.Tool{
+	shutdown, err := observe.InitTracer(context.Background(), "baby-agent")
+	if err != nil {
+		log.Fatalf("init tracer: %v", err)
+	}
+	defer func() {
+		flushCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := shutdown(flushCtx); err != nil {
+			log.Printf("shutdown tracer: %v", err)
+		}
+	}()
+	metrics := observe.NewMetrics(prometheus.DefaultRegisterer)
+	systemPrompt := strings.ReplaceAll(agent.CodingAgentSystemPrompt, "{shell}", shellTool.ShellDescription())
+	runner := agent.New(appConf.LLMProviders.FrontModel, systemPrompt, []tool.Tool{
 		shellTool,
 		tool.NewLoadStorageTool(store),
 		&tool.LoadSkill{},
-	}, mcpClients, contextEngine)
+	}, providers, contextEngine, metrics)
 
 	gormDB, err := server.InitDB("babyagent.db")
 	if err != nil {
@@ -95,10 +112,23 @@ func main() {
 		}
 	}()
 
-	s := server.NewServer(gormDB, agent)
-	router := server.NewRouter(s)
-
-	if err := router.Run(":8080"); err != nil {
-		log.Fatalf("Server failed: %v", err)
+	s := server.NewServer(gormDB, runner)
+	router := server.NewRouter(s, metrics)
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &http.Server{Addr: ":8080", Handler: router}
+	done := make(chan error, 1)
+	go func() { done <- srv.ListenAndServe() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server failed: %v", err)
+		}
+	case <-stopCtx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("shutdown server: %v", err)
+		}
 	}
 }

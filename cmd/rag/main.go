@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"log"
 	"time"
+
+	"github.com/joho/godotenv"
 
 	"github.com/ymkhimself/baby-agent/config"
 	"github.com/ymkhimself/baby-agent/db"
@@ -15,22 +19,20 @@ import (
 
 const defaultRAGQuery = "索引器是如何跳过未修改文件的"
 
-// ragTestMain 是测试用的入口：只跑索引 + 语义搜索，不碰 agent。
-func ragTestMain() error {
-
-	rootPath := "/home/kk/workspace/kk-notes"
-	if rootPath == "" {
-		rootPath = "."
+func main() {
+	rootPath := flag.String("root", "", "要索引的目录")
+	query := flag.String("query", defaultRAGQuery, "语义搜索问题")
+	flag.Parse()
+	if *rootPath == "" {
+		flag.Usage()
+		return
 	}
-	query := "基于 Kubernetes 的云原生 eBPF 程序编排框架 有啥要求呢"
-	if query == "" {
-		query = defaultRAGQuery
-	}
-
+	_ = godotenv.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-
-	return run(ctx, rootPath, query)
+	if err := run(ctx, *rootPath, *query); err != nil {
+		log.Fatal(err)
+	}
 }
 
 // run 索引 rootPath 下的文本文件，再对 query 做一次语义搜索并打印结果。

@@ -50,7 +50,7 @@ func InitDB(dsn string) (*gorm.DB, error) {
 		// contention in this teaching server.
 		sqlDB.SetMaxOpenConns(1)
 	}
-	err = db.AutoMigrate(&Conversation{}, &ChatMessage{})
+	err = db.AutoMigrate(&Conversation{}, &ChatMessage{}, &AgentTrace{})
 	if err != nil {
 		return nil, err
 	}
@@ -65,4 +65,16 @@ func CloseDB(db *gorm.DB) error {
 		return err
 	}
 	return sqlDB.Close()
+}
+
+type AgentTrace struct {
+	TraceID        string `gorm:"primaryKey"`
+	ConversationID string `gorm:"index"`
+	MessageID      string `gorm:"index"`
+	Query          string
+	Status         string `gorm:"index"`
+	StartTime      int64
+	EndTime        int64
+	Summary        string
+	Events         string
 }

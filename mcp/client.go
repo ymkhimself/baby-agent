@@ -1,4 +1,4 @@
-package main
+package mcp
 
 import (
 	"context"
@@ -12,14 +12,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/shared"
 	"github.com/ymkhimself/baby-agent/tool"
 	"github.com/ymkhimself/baby-agent/util"
 )
 
-type McpServerConfig struct {
+type ServerConfig struct {
 	// for stdio
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
@@ -30,16 +30,16 @@ type McpServerConfig struct {
 	Headers map[string]string `json:"headers"`
 }
 
-func (s *McpServerConfig) IsStdio() bool {
+func (s *ServerConfig) IsStdio() bool {
 	return s.Command != ""
 }
 
-func (s *McpServerConfig) IsHttp() bool {
+func (s *ServerConfig) IsHttp() bool {
 	return s.Url != ""
 }
 
-func (s *McpServerConfig) ReplacePlaceholders(replaceMap map[string]string) McpServerConfig {
-	newConfig := McpServerConfig{
+func (s *ServerConfig) ReplacePlaceholders(replaceMap map[string]string) ServerConfig {
+	newConfig := ServerConfig{
 		Command: replacePlaceholders(s.Command, replaceMap),
 		Args:    make([]string, 0, len(s.Args)),
 		Type:    s.Type,
@@ -86,12 +86,12 @@ func replacePlaceholders(value string, replaceMap map[string]string) string {
 	return value
 }
 
-func LoadMcpServerConfig(path string) (map[string]McpServerConfig, error) {
+func LoadServerConfig(path string) (map[string]ServerConfig, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	serverMap := make(map[string]McpServerConfig)
+	serverMap := make(map[string]ServerConfig)
 
 	if err := json.Unmarshal(content, &serverMap); err != nil {
 		return nil, err
@@ -104,12 +104,12 @@ func LoadMcpServerConfig(path string) (map[string]McpServerConfig, error) {
 	return serverMap, nil
 }
 
-type McpClient struct {
+type Client struct {
 	name         string
-	client       *mcp.Client
-	serverConfig McpServerConfig
+	client       *sdk.Client
+	serverConfig ServerConfig
 
-	session *mcp.ClientSession
+	session *sdk.ClientSession
 	tools   []tool.Tool
 }
 
@@ -120,10 +120,10 @@ func initRunningVars() map[string]string {
 	return runningVars
 }
 
-func NewMcpToolProvider(name string, server McpServerConfig) *McpClient {
-	return &McpClient{
+func NewClient(name string, server ServerConfig) *Client {
+	return &Client{
 		name: name,
-		client: mcp.NewClient(&mcp.Implementation{
+		client: sdk.NewClient(&sdk.Implementation{
 			Name:    "babyagent-mcp-client",
 			Title:   "BabyAgent",
 			Version: "v1.0.0",
@@ -133,14 +133,14 @@ func NewMcpToolProvider(name string, server McpServerConfig) *McpClient {
 	}
 }
 
-func (e *McpClient) Name() string {
+func (e *Client) Name() string {
 	return e.name
 }
 
-func (e *McpClient) connect(ctx context.Context) error {
+func (e *Client) connect(ctx context.Context) error {
 	// 服务联通，不需要再初始化
 	if e.session != nil {
-		if e.session.Ping(ctx, &mcp.PingParams{}) == nil {
+		if e.session.Ping(ctx, &sdk.PingParams{}) == nil {
 			return nil
 		}
 		// Ping failed: close the stale session before replacing it, otherwise
@@ -159,7 +159,7 @@ func (e *McpClient) connect(ctx context.Context) error {
 				cmd.Env = append(cmd.Env, k+"="+v)
 			}
 		}
-		e.session, err = e.client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		e.session, err = e.client.Connect(ctx, &sdk.CommandTransport{Command: cmd}, nil)
 	} else {
 		httpClient := http.DefaultClient
 		if len(e.serverConfig.Headers) > 0 {
@@ -170,7 +170,7 @@ func (e *McpClient) connect(ctx context.Context) error {
 				},
 			}
 		}
-		e.session, err = e.client.Connect(ctx, &mcp.StreamableClientTransport{
+		e.session, err = e.client.Connect(ctx, &sdk.StreamableClientTransport{
 			Endpoint:   e.serverConfig.Url,
 			HTTPClient: httpClient,
 		}, nil)
@@ -184,7 +184,7 @@ func (e *McpClient) connect(ctx context.Context) error {
 
 // Close releases the MCP session and the underlying stdio process / HTTP
 // connection. It is safe to call multiple times.
-func (e *McpClient) Close() error {
+func (e *Client) Close() error {
 	if e.session == nil {
 		return nil
 	}
@@ -194,19 +194,19 @@ func (e *McpClient) Close() error {
 	return err
 }
 
-func (e *McpClient) RefreshTools(ctx context.Context) error {
+func (e *Client) RefreshTools(ctx context.Context) error {
 	if err := e.connect(ctx); err != nil {
 		return err
 	}
 
-	mcpToolResult, err := e.session.ListTools(ctx, &mcp.ListToolsParams{})
+	mcpToolResult, err := e.session.ListTools(ctx, &sdk.ListToolsParams{})
 	if err != nil {
 		return err
 	}
 
 	e.tools = make([]tool.Tool, 0)
 	for _, mcpTool := range mcpToolResult.Tools {
-		agentTool := &McpTool{
+		agentTool := &Tool{
 			client:   e,
 			toolName: mcpTool.Name,
 			mcpTool:  mcpTool,
@@ -217,15 +217,15 @@ func (e *McpClient) RefreshTools(ctx context.Context) error {
 	return nil
 }
 
-func (e *McpClient) GetTools() []tool.Tool {
+func (e *Client) GetTools() []tool.Tool {
 	return e.tools
 }
 
-func (e *McpClient) callTool(ctx context.Context, toolName string, argumentsInJSON string) (string, error) {
+func (e *Client) callTool(ctx context.Context, toolName string, argumentsInJSON string) (string, error) {
 	if err := e.connect(ctx); err != nil {
 		return "", err
 	}
-	mcpResult, err := e.session.CallTool(ctx, &mcp.CallToolParams{
+	mcpResult, err := e.session.CallTool(ctx, &sdk.CallToolParams{
 		Name:      toolName,
 		Arguments: json.RawMessage(argumentsInJSON),
 	})
@@ -237,7 +237,7 @@ func (e *McpClient) callTool(ctx context.Context, toolName string, argumentsInJS
 	var builder strings.Builder
 	for _, content := range mcpResult.Content {
 		switch c := content.(type) {
-		case *mcp.TextContent:
+		case *sdk.TextContent:
 			builder.WriteString(c.Text)
 		default:
 			builder.WriteString(fmt.Sprintf("[non-text content: %T]", c))
@@ -249,19 +249,19 @@ func (e *McpClient) callTool(ctx context.Context, toolName string, argumentsInJS
 	return builder.String(), nil
 }
 
-// McpTool 实现 tool.Tool 接口
-type McpTool struct {
+// Tool 实现 tool.Tool 接口
+type Tool struct {
 	toolName string // 给 mcp server 看的，和给模型看的不一样
-	client   *McpClient
-	mcpTool  *mcp.Tool
+	client   *Client
+	mcpTool  *sdk.Tool
 }
 
 // ToolName 给模型看的，和给 mcp server 看的不一样
-func (t *McpTool) ToolName() string {
+func (t *Tool) ToolName() string {
 	return (fmt.Sprintf("babyagent_mcp__%s__%s", t.client.Name(), t.toolName))
 }
 
-func (t *McpTool) Info() openai.ChatCompletionToolUnionParam {
+func (t *Tool) Info() openai.ChatCompletionToolUnionParam {
 	schema, ok := t.mcpTool.InputSchema.(map[string]any)
 	if !ok {
 		// A server may omit inputSchema or send a non-object schema. Falling
@@ -276,7 +276,7 @@ func (t *McpTool) Info() openai.ChatCompletionToolUnionParam {
 	})
 }
 
-func (t *McpTool) Execute(ctx context.Context, argumentsInJSON string) (string, error) {
+func (t *Tool) Execute(ctx context.Context, argumentsInJSON string) (string, error) {
 	return t.client.callTool(ctx, t.toolName, argumentsInJSON)
 }
 

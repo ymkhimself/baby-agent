@@ -1,20 +1,27 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"os"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"gorm.io/gorm"
 
+	"github.com/ymkhimself/baby-agent/observe"
 	"github.com/ymkhimself/baby-agent/types"
 	"github.com/ymkhimself/baby-agent/vo"
 )
 
-func NewRouter(s *Server) *gin.Engine {
+func NewRouter(s *Server, metrics *observe.Metrics) *gin.Engine {
 	g := gin.Default()
+	g.Use(observe.Middleware(metrics))
+	g.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	api := g.Group("/api")
+	api.GET("/trace/:trace_id", s.getTrace)
 	api.POST("/conversation", s.createConversation)
 	api.GET("/conversation", s.listConversations)
 	api.PATCH("/conversation/:conversation_id", s.renameConversation)
@@ -123,22 +130,23 @@ func (s *Server) createMessage(c *gin.Context) {
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 
+	ctx := c.Request.Context()
 	go func() {
 		defer close(eventCh)
-		if err := s.CreateMessage(c.Request.Context(), conversationID, req, eventCh); err != nil {
+		if err := s.CreateMessage(ctx, conversationID, req, eventCh); err != nil {
 			errMsg := err.Error()
 			// The client may already be gone; never block the producer on a
 			// channel nobody is reading.
 			select {
 			case eventCh <- vo.SSEMessageVO{Event: types.EventError, Content: &errMsg}:
-			case <-c.Request.Context().Done():
+			case <-ctx.Done():
 			}
 		}
 	}()
 
 	for {
 		select {
-		case <-c.Request.Context().Done():
+		case <-ctx.Done():
 			log.Println("Client disconnected, stopping SSE stream.")
 			return
 		case e, ok := <-eventCh:
@@ -149,4 +157,17 @@ func (s *Server) createMessage(c *gin.Context) {
 			c.Writer.Flush()
 		}
 	}
+}
+
+func (s *Server) getTrace(c *gin.Context) {
+	tr, err := s.GetTrace(c.Param("trace_id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, vo.Err(404, "trace not found"))
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, vo.Err(500, "failed to load trace"))
+		return
+	}
+	c.JSON(http.StatusOK, vo.OK(tr))
 }

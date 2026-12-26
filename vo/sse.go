@@ -9,6 +9,7 @@ const (
 )
 
 type SSEMessageVO struct {
+	TraceID          string  `json:"trace_id,omitempty"`
 	MessageID        string  `json:"message_id"`
 	Event            string  `json:"event"`
 	Content          *string `json:"content,omitempty"`
