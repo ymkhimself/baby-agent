@@ -108,7 +108,7 @@ export default function AssistantThread() {
           <div
             style={{
               textAlign: 'center',
-              color: hydrationError ? '#fca5a5' : 'var(--text-muted)',
+              color: hydrationError ? '#b91c1c' : 'var(--text-muted)',
               marginTop: 80,
               fontSize: 14,
             }}

@@ -25,7 +25,7 @@ export default function ToolCallCard({ toolName, argsText, result }: ToolCallMes
           border: 'none',
           cursor: 'pointer',
           padding: '8px 10px',
-          color: '#60a5fa',
+          color: '#245699',
           display: 'flex',
           alignItems: 'center',
           gap: 6,
@@ -34,7 +34,7 @@ export default function ToolCallCard({ toolName, argsText, result }: ToolCallMes
         <span>{open ? '▼' : '▶'}</span>
         <span>{toolName}</span>
         {result !== undefined ? (
-          <span style={{ color: '#4ade80', marginLeft: 'auto' }}>done</span>
+          <span style={{ color: '#087451', marginLeft: 'auto' }}>done</span>
         ) : null}
       </button>
 
@@ -58,7 +58,7 @@ export default function ToolCallCard({ toolName, argsText, result }: ToolCallMes
               style={{
                 margin: 0,
                 padding: '8px 10px',
-                color: '#4ade80',
+                color: '#087451',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
                 borderTop: argsText ? '1px solid var(--border)' : undefined,

@@ -27,6 +27,7 @@ type ToolProvider interface {
 
 // Agent 负责协调模型、上下文和工具调用。
 type Agent struct {
+	maxLoops      int
 	metrics       *observe.Metrics
 	model         string
 	client        openai.Client
@@ -59,6 +60,12 @@ func NewWithClient(client openai.Client, modelConfig config.ModelConfig, systemP
 		a.providers[provider.Name()] = provider
 	}
 
+	return &a
+}
+
+// WithMaxLoops 返回限制模型调用轮数的副本。默认的零值不限制轮数。
+func (a Agent) WithMaxLoops(n int) *Agent {
+	a.maxLoops = n
 	return &a
 }
 
@@ -122,6 +129,9 @@ func (agent *Agent) RunStreaming(ctx context.Context, history []types.OpenAIMess
 	var finalResponse string
 
 	for loop := 1; ; loop++ {
+		if agent.maxLoops > 0 && loop > agent.maxLoops {
+			return types.RunResult{}, fmt.Errorf("exceeded %d model calls", agent.maxLoops)
+		}
 		params := openai.ChatCompletionNewParams{
 			Model:         agent.model,
 			Messages:      messages,

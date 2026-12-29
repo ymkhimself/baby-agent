@@ -105,6 +105,22 @@ go test ./...
 
 ---
 
+## Agent 评测
+
+从项目根目录运行。两种模式都使用现有的 Agent 循环和系统提示词，只提供内存中的 `read`、`write` 工具。每个用例从同一份模拟 README 开始，不加载个人记忆、技能或 MCP，也不执行 Shell。
+
+```powershell
+go run ./cmd/eval -mode mock
+go run ./cmd/eval -mode real
+```
+
+- `mock` 是默认模式，离线回放预设回答，检查执行流程和评分规则。
+- `real` 使用 `config.json` 的 `llm_providers.front_model`，会发送系统提示词、模拟任务和工具结果并消耗 Token。每个用例最多 4 轮，超时 90 秒。
+
+用例见 [cmd/eval/main.go](cmd/eval/main.go)。报告以 JSON 输出，包含回答、调用顺序、模型轮数、Token 数和失败原因。模型未返回用量时 Token 数为 0。有用例失败时命令以非零状态退出。
+
+比较提示词时，固定模型和工具，分别在修改前后运行 `real`。重点看修改文件的用例，即使最终文件正确，跳过写入前的读取也会失败。写入后可再读取一次进行验证。
+
 ## 本地指标和执行轨迹
 
 运行 `go run .`，发送一条消息后，在 SSE 或消息列表中找到 `trace_id`。本地查询无需部署 Jaeger 或 Prometheus Server。
@@ -127,6 +143,7 @@ SQLite 的 `agent_traces` 表保存问题原文、每次模型和工具调用的
 baby-agent/
 ├── main.go              # 程序入口
 ├── agent/               # Agent 循环、系统提示词和工具提供者接口
+├── cmd/eval/            # 离线回放与真实模型评测
 ├── cmd/rag/             # 独立索引与检索命令
 ├── mcp/                 # MCP 客户端和工具适配
 ├── rag/                 # 嵌入、检索与重排

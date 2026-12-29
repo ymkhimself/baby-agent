@@ -82,9 +82,9 @@ export default function AssistantThreadList() {
                     flex: 1,
                     minWidth: 0,
                     textAlign: 'left',
-                    background: active ? 'rgba(124,58,237,0.15)' : 'transparent',
+                    background: active ? '#ebebeb' : 'transparent',
                     border: active
-                      ? '1px solid rgba(124,58,237,0.4)'
+                      ? '1px solid var(--border)'
                       : '1px solid transparent',
                     borderRadius: 8,
                     padding: '10px 12px',
@@ -162,11 +162,11 @@ function RenameThreadButton({ currentTitle }: { currentTitle: string }) {
       >
         <form
           onSubmit={handleSubmit}
-          className="space-y-0 overflow-hidden rounded-[28px] border border-white/10 bg-[#141722] shadow-2xl"
+          className="space-y-0 overflow-hidden rounded-[28px] border border-[var(--border)] bg-[var(--panel-bg)] shadow-2xl"
           style={{ borderRadius: 28, overflow: 'hidden' }}
         >
           <div
-            className="flex items-start justify-between gap-4 border-b border-white/5"
+            className="flex items-start justify-between gap-4 border-b border-[var(--border)]"
             style={{ padding: '28px 32px' }}
           >
             <DialogHeader className="gap-2">
@@ -175,7 +175,7 @@ function RenameThreadButton({ currentTitle }: { currentTitle: string }) {
                 Update the thread title shown in the sidebar.
               </DialogDescription>
             </DialogHeader>
-            <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-violet-200">
+            <span className="rounded-full border border-neutral-200 bg-neutral-100 px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-neutral-700">
               Thread
             </span>
           </div>
@@ -190,7 +190,7 @@ function RenameThreadButton({ currentTitle }: { currentTitle: string }) {
                 onChange={(event) => setTitle(event.target.value)}
                 onClick={(event) => event.stopPropagation()}
                 placeholder="Conversation title"
-                className="h-14 rounded-2xl border-violet-500/45 bg-[#10131b] px-5 text-base shadow-[0_0_0_3px_rgba(124,58,237,0.10)] focus-visible:ring-[var(--accent)]"
+                className="h-14 rounded-2xl border-neutral-300 bg-white px-5 text-base shadow-sm focus-visible:ring-[var(--accent)]"
               />
               <p className="text-sm leading-6 text-[var(--text-muted)]">
                 Keep it short and recognizable so it is easy to scan in the sidebar.
@@ -198,7 +198,7 @@ function RenameThreadButton({ currentTitle }: { currentTitle: string }) {
             </div>
           </div>
           <div
-            className="border-t border-white/5 bg-black/10"
+            className="border-t border-[var(--border)] bg-[var(--sidebar-bg)]"
             style={{ padding: '20px 32px' }}
           >
             <div className="flex items-center justify-between gap-4">
@@ -239,7 +239,7 @@ function DeleteThreadButton() {
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 rounded-md hover:bg-red-500/10 hover:text-red-300"
+          className="h-8 w-8 rounded-md hover:bg-red-500/10 hover:text-red-700"
           title="Delete Conversation"
           onClick={(event) => {
             event.stopPropagation()
@@ -255,11 +255,11 @@ function DeleteThreadButton() {
       >
         <form
           onSubmit={handleDelete}
-          className="space-y-0 overflow-hidden rounded-[28px] border border-white/10 bg-[#141722] shadow-2xl"
+          className="space-y-0 overflow-hidden rounded-[28px] border border-[var(--border)] bg-[var(--panel-bg)] shadow-2xl"
           style={{ borderRadius: 28, overflow: 'hidden' }}
         >
           <div
-            className="flex items-start justify-between gap-4 border-b border-white/5"
+            className="flex items-start justify-between gap-4 border-b border-[var(--border)]"
             style={{ padding: '28px 32px' }}
           >
             <DialogHeader className="gap-2">
@@ -268,7 +268,7 @@ function DeleteThreadButton() {
                 This will permanently remove the conversation and its saved messages.
               </DialogDescription>
             </DialogHeader>
-            <span className="rounded-full border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-red-200">
+            <span className="rounded-full border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-red-700">
               Danger
             </span>
           </div>
@@ -278,7 +278,7 @@ function DeleteThreadButton() {
             </p>
           </div>
           <div
-            className="border-t border-white/5 bg-black/10"
+            className="border-t border-[var(--border)] bg-[var(--sidebar-bg)]"
             style={{ padding: '20px 32px' }}
           >
             <div className="flex items-center justify-between gap-4">
@@ -289,7 +289,7 @@ function DeleteThreadButton() {
                 <Button type="button" variant="outline" className="min-w-24" onClick={() => setOpen(false)}>
                   Cancel
                 </Button>
-                <Button type="submit" className="min-w-24 bg-red-500 hover:bg-red-400">
+                <Button type="submit" className="min-w-24 bg-red-600 hover:bg-red-700">
                   Delete
                 </Button>
               </div>
